@@ -21,6 +21,7 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
@@ -35,6 +36,9 @@ import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import org.jetbrains.annotations.Nullable;
@@ -48,7 +52,7 @@ import java.util.Map;
  *
  * <p>应力接口面（0.4.29 起，用户拍板）：
  * <ul>
- *   <li><b>展示态</b>（{@code encased=false}，含边框玻璃壳）：只有<b>底面</b>接应力，轴恒竖直；扳手不开面；</li>
+ *   <li><b>展示态</b>（{@code encased=false}）：默认/黄铜底座恒有底口；透明态由 {@code shaft_down} 控制底座与底口，轴恒竖直；</li>
  *   <li><b>安山机壳态</b>（{@code encased=true}）：六个 {@code shaft_*} 属性生效，扳手可<b>任意逐面开关、互不联动</b>
  *       （旧的"共轴约束"已废除——Create 的传播只看 {@code hasShaftTowards}，不看轴）。</li>
  * </ul>
@@ -74,23 +78,25 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
      * 于是老工厂自动落回传统六面开口模式，玩家既有应力布局不受影响；
      * 新放置的工厂由 {@link #getStateForPlacement} 显式返回 {@code false}（展示模式）。
      *
-     * <p>{@code false} = 展示模式：方块内部渲染微缩产线、<b>只有底面</b>能接应力（轴恒竖直）。
+     * <p>{@code false} = 展示模式：方块内部渲染微缩产线，默认/黄铜底座恒有底口，透明态底口可开关。
      * {@code true} = 安山机壳模式：六个 {@code shaft_*} 属性生效，扳手可逐面任意开关（互不联动）。
      */
     public static final BooleanProperty ENCASED = BooleanProperty.create("encased");
 
     /**
-     * 展示模式下是否已用 Create 的「边框玻璃」包壳（0.4.0）。
+     * 展示模式下是否已用 Create 的「边框玻璃」切换为透明态。
      *
-     * <p>默认 {@code false} = 自带玻璃罩（模型 {@code factory_display}：3px 底座 + 四角立柱 + 顶部横梁 + 四面原版玻璃）；
-     * {@code true} = 手持 {@code create:framed_glass} 右键后<b>撤掉自带罩子</b>（模型 {@code factory_display_glass}：
-     * 只剩底座）——语义是"卸下自带外壳"，便于无遮挡观察（用户 0.4.0 定稿，见 commit 646c4fe）。
+     * <p>默认 {@code false} = 可见玻璃框与底座；{@code true} = 隐藏玻璃框且无实体碰撞，
+     * 底座及底口由 {@link #SHAFT_DOWN} 控制，初次切入为关闭。完整选择盒保留，沿用旧属性名与默认值。
      * 只在 {@code ENCASED=false}（展示模式）下有意义。
      *
-     * <p>与 {@link #ENCASED} 拆成两个属性的理由：现有全部 {@code !ENCASED} 分支的语义恰好等于
-     * "新式展示形态（含玻璃壳）"，拆开可以不动一行既有逻辑；旧存档缺该属性时取默认值 false，零迁移。
+     * <p>透明态只允许底部传动，残留的其他面开关不提供接口；
+     * 旧存档缺该属性时取默认值 false，无需迁移。
      */
     public static final BooleanProperty GLASS_SHELL = BooleanProperty.create("glass");
+
+    /** 可见展示态的黄铜底座；与安山机壳、透明态互斥，旧存档默认 false。 */
+    public static final BooleanProperty BRASS_BASE = BooleanProperty.create("brass");
 
     static {
         SHAFT_BY_FACE.put(Direction.NORTH, SHAFT_NORTH);
@@ -108,19 +114,20 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
                 // 默认状态设为 true 是为了让旧存档缺属性时解析成传统模式（见 ENCASED 注释）。
                 .setValue(ENCASED, true)
                 .setValue(GLASS_SHELL, false)
+                .setValue(BRASS_BASE, false)
                 .setValue(SHAFT_NORTH, false)
                 .setValue(SHAFT_SOUTH, false)
                 .setValue(SHAFT_EAST, false)
                 .setValue(SHAFT_WEST, false)
                 .setValue(SHAFT_UP, false)
-                // shaft_down 的默认值 = true：展示态的底面接口是常态，包壳后保留。
+                // shaft_down 的默认值 = true：兼容旧工厂；新套安山壳或切透明态由 useItemOn 清空六口。
                 // （旧存档缺该属性时解析成 true＝底面开；旧版工厂的六面在包壳时由玩家扳手打开。）
                 .setValue(SHAFT_DOWN, true));
     }
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        builder.add(ENCASED, GLASS_SHELL, SHAFT_NORTH, SHAFT_SOUTH, SHAFT_EAST, SHAFT_WEST, SHAFT_UP, SHAFT_DOWN);
+        builder.add(ENCASED, GLASS_SHELL, BRASS_BASE, SHAFT_NORTH, SHAFT_SOUTH, SHAFT_EAST, SHAFT_WEST, SHAFT_UP, SHAFT_DOWN);
     }
 
     /**
@@ -132,7 +139,7 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
      * **不是动力学硬约束**。参考实现 {@code createadditionallogistics:flexible_shaft} 就是六面任意开轴
      * （其 {@code getRotationAxis} 恒返回常量 {@code Axis.Y}）。</p>
      *
-     * <p>展示模式（{@code !ENCASED}）仍不开面：接口面固定为底面（轴恒竖直）。</p>
+     * <p>默认/黄铜展示态不开面；透明态点击底面或水平侧面底部 3px，只切换底座与底口。</p>
      */
     @Override
     public InteractionResult onWrenched(BlockState state, UseOnContext context) {
@@ -143,7 +150,13 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
         Direction face = context.getClickedFace();
         BlockPos pos = context.getClickedPos();
         if (!state.getValue(ENCASED)) {
-            // 展示模式：接口面固定在底面，扳手不开面——要传统六面开口请先用安山机壳包壳
+            double localY = context.getClickLocation().y - pos.getY();
+            if (state.getValue(GLASS_SHELL) && (face == Direction.DOWN
+                    || face.getAxis().isHorizontal() && localY <= 3.0 / 16.0)) {
+                KineticBlockEntity.switchToBlockState(level, pos,
+                        toggleFace(state, Direction.DOWN, !state.getValue(SHAFT_DOWN)));
+                IWrenchable.playRotateSound(level, pos);
+            }
             return InteractionResult.SUCCESS;
         }
         boolean open = state.getValue(SHAFT_BY_FACE.get(face));
@@ -163,24 +176,40 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
         return state.setValue(SHAFT_BY_FACE.get(face), open);
     }
 
+    /** 切换外观时清空旧口；仅默认/黄铜展示态恢复底口，不继承上一形态的接口。 */
+    private static BlockState resetShafts(BlockState state, boolean bottomOpen) {
+        for (BooleanProperty property : SHAFT_BY_FACE.values()) {
+            state = state.setValue(property, false);
+        }
+        return state.setValue(SHAFT_DOWN, bottomOpen);
+    }
+
     /**
      * 某面的传动轴接口是否可用（**唯一判据**，供 {@link #hasShaftTowards}、渲染与 io_extension 触达判定共用）。
      *
-     * <p>三态语义（用户 2026-09-30 拍板）：
      * <ul>
-     *   <li>{@code encased=false}（展示态，含边框玻璃壳）：**只有底面**是应力接口（轴恒竖直）；</li>
-     *   <li>{@code encased=true}（安山机壳态）：**六面任意**，完全由 {@code shaft_*} 属性决定。</li>
+     *   <li>默认/黄铜展示态：底口恒开，其余面关闭；</li>
+     *   <li>透明态：只认 {@code shaft_down} 的底口，忽略残留侧口；</li>
+     *   <li>安山机壳态：六口各自读取 {@code shaft_*}，新套壳时全闭。</li>
      * </ul>
      *
      * <p>注意 {@link #getRotationAxis} 自 0.4.29 起恒为 {@code Axis.Y}（照搬 flexible_shaft 的占位语义），
      * 因此**不要**用"轴"来判断某面是否可用——一律走本方法。</p>
      */
     public static boolean isShaftFaceOpen(BlockState state, Direction face) {
-        return state.getValue(SHAFT_BY_FACE.get(face));
+        if (state.getValue(ENCASED)) {
+            return state.getValue(SHAFT_BY_FACE.get(face));
+        }
+        return face == Direction.DOWN && (!state.getValue(GLASS_SHELL) || state.getValue(SHAFT_DOWN));
+    }
+
+    /** BER 与 Flywheel 共用有效接口判据；透明态底座开关同时控制底部短轴。 */
+    public static boolean isShaftVisible(BlockState state, Direction face) {
+        return isShaftFaceOpen(state, face);
     }
 
     /**
-     * 潜行 + 扳手：拆除工厂，掉落携带完整 BE NBT 的物品（便于迁移重建）。
+     * 潜行 + 扳手：外加形态先回默认展示；默认展示才拆除并携带完整 BE NBT。
      *
      * <p>复刻 {@link IWrenchable#onSneakWrenched} 默认流程（BreakEvent → 掉落 → 移除 → 音效），
      * 但掉落物改为携带完整方块实体数据（经 {@link CreateNbtSanitizer} 清理 Create 网络缓存字段）。</p>
@@ -196,17 +225,15 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
         if (!(level instanceof ServerLevel serverLevel)) {
             return InteractionResult.SUCCESS;
         }
-        if (!state.getValue(ENCASED) && state.getValue(GLASS_SHELL)) {
-            // 三段式第一段：先脱掉边框玻璃壳（仍是展示模式）
-            KineticBlockEntity.switchToBlockState(level, pos, state.setValue(GLASS_SHELL, false));
-            playGlassSound(level, pos, true);
-            return InteractionResult.SUCCESS;
-        }
-        if (state.getValue(ENCASED)) {
-            // 两段式（用户 2026-09-29 拍板）：有壳时潜行扳手 = 去壳，回到展示模式；
-            // 无壳时才走下面的"拆下工厂并携带完整 NBT"。与 Create 的"潜行扳手去壳"惯例一致。
-            KineticBlockEntity.switchToBlockState(level, pos, state.setValue(ENCASED, false));
-            IWrenchable.playRotateSound(level, pos);
+        if (state.getValue(ENCASED) || state.getValue(GLASS_SHELL) || state.getValue(BRASS_BASE)) {
+            // 有外加形态时先回默认展示，连同旧状态中可能残留的外观位一起清空；再潜行扳手才拆厂。
+            KineticBlockEntity.switchToBlockState(level, pos, resetShafts(state.setValue(ENCASED, false)
+                    .setValue(GLASS_SHELL, false).setValue(BRASS_BASE, false), true));
+            if (!state.getValue(ENCASED) && state.getValue(GLASS_SHELL)) {
+                playGlassSound(level, pos, true);
+            } else {
+                IWrenchable.playRotateSound(level, pos);
+            }
             return InteractionResult.SUCCESS;
         }
         BlockEvent.BreakEvent breakEvent = new BlockEvent.BreakEvent(level, pos, state, player);
@@ -359,8 +386,9 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
     @Override
     protected boolean areStatesKineticallyEquivalent(BlockState oldState, BlockState newState) {
         if (newState.getBlock() instanceof FactoryBlock && oldState.getBlock() instanceof FactoryBlock) {
-            if (newState.getValue(ENCASED) != oldState.getValue(ENCASED)) {
-                // 包壳状态会改变 getRotationAxis（展示模式恒 Y、传统模式取开口面轴）→ 必须报"不等价"。
+            if (newState.getValue(ENCASED) != oldState.getValue(ENCASED)
+                    || newState.getValue(GLASS_SHELL) != oldState.getValue(GLASS_SHELL)) {
+                // 外观可改变有效接口，即使原始 shaft_* 没变，也必须重挂网络；名义轴仍恒为 Y。
                 // 返回 true 会让 KineticBlock#updateIndirectNeighbourShapes 的重挂钩子失效 → 网络不重建、轴不转。
                 return false;
             }
@@ -373,13 +401,19 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
         return super.areStatesKineticallyEquivalent(oldState, newState);
     }
 
+    @Override
+    public VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        // 透明态（含已开启底座）让实体穿过；选择盒沿用完整方块，内部快照不参与碰撞。
+        return !state.getValue(ENCASED) && state.getValue(GLASS_SHELL)
+                ? Shapes.empty() : super.getCollisionShape(state, level, pos, context);
+    }
+
     @Nullable
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
         // 新放置 = 展示模式（encased=false）：方块内渲染微缩产线、只有底面接应力。
         // 老存档缺 encased 属性时取"属性默认值 true"，落回传统模式——见 ENCASED 注释。
-        // shaft_down=true：展示态的底面接口是常态，包壳（ENCASED 置 true）后应**保留**该接口，
-        // 玩家再用扳手自由增开其余五面（0.4.29 起六面各自独立）。
+        // 新放置默认有底座与底口；后续新套安山壳或切透明态时才清空六个接口。
         return defaultBlockState()
                 .setValue(ENCASED, false)
                 .setValue(SHAFT_DOWN, true);
@@ -408,15 +442,11 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
     /**
      * 开口面可接传动轴（应力接口）。
      *
-     * <p>0.4.29 起语义统一：展示态（含边框玻璃壳）**只有底面**；安山机壳态**六面任意**
-     * （六面全由 {@code shaft_*} 决定，与轴无关——轴已退化为占位值，见 {@link #getRotationAxis}）。</p>
+     * <p>与渲染、IOExtension 共用 {@link #isShaftFaceOpen}：默认/黄铜仅底口，透明底口可开关，
+     * 安山机壳六口独立。名义轴恒为 Y，不参与接口判定。</p>
      */
     @Override
     public boolean hasShaftTowards(LevelReader world, BlockPos pos, BlockState state, Direction face) {
-        if (!state.getValue(ENCASED)) {
-            // 展示模式：只有底面接应力（轴恒竖直）——底座在方块底部，传动杆只在底座里渲染
-            return face == Direction.DOWN;
-        }
         return isShaftFaceOpen(state, face);
     }
 
@@ -435,7 +465,7 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
      *
      * <p>本方法现在只影响：无 Flywheel 时的 BER 绘制（{@code KineticBlockEntityRenderer.renderRotatingBuffer}
      * 会读它——但 {@code FactoryRenderer} 自 0.4.30 起**已不调 {@code super.renderSafe}**，故实际不再被读）、
-     * {@code areStatesKineticallyEquivalent} 与调试/粒子。三种形态统一返回 Y，配合
+     * {@code areStatesKineticallyEquivalent} 与调试/粒子。四种形态统一返回 Y，配合
      * {@link #areStatesKineticallyEquivalent} 的显式覆写保证"任何开口面变化都重建网络"。</p>
      */
     @Override
@@ -447,16 +477,19 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
     @Override
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hitResult) {
-        if (isFramedGlass(stack) && !state.getValue(ENCASED) && !state.getValue(GLASS_SHELL)) {
-            // 边框玻璃包壳（0.4.0）：展示模式下的可选外壳。同样不消耗物品（与 Create 的机壳包壳语义一致）。
+        if (isFramedGlass(stack) && (state.getValue(ENCASED) || state.getValue(BRASS_BASE)
+                || !state.getValue(GLASS_SHELL))) {
+            // 切透明态时默认无底座、无接口；沿用机壳不消耗的习惯，清掉其他形态与六口。
             if (level.isClientSide) {
                 return ItemInteractionResult.SUCCESS;
             }
-            KineticBlockEntity.switchToBlockState(level, pos, state.setValue(GLASS_SHELL, true));
+            KineticBlockEntity.switchToBlockState(level, pos, resetShafts(state.setValue(ENCASED, false)
+                    .setValue(GLASS_SHELL, true).setValue(BRASS_BASE, false), false));
             playGlassSound(level, pos, false);
             return ItemInteractionResult.SUCCESS;
         }
-        if (isAndesiteCasing(stack) && !state.getValue(ENCASED)) {
+        if (isAndesiteCasing(stack) && (!state.getValue(ENCASED) || state.getValue(GLASS_SHELL)
+                || state.getValue(BRASS_BASE))) {
             // 包壳（0.4.0）：复用 Create「手持机壳右键包壳」的语义——**不消耗机壳物品**（Create 的
             // EncasableBlock#tryEncase 全路径没有 shrink，机壳相当于"皮肤"）。
             // 这里刻意用「单方块 + encased 属性」而不是 Create 的 EncasingRegistry：后者两个方块必须用
@@ -465,7 +498,18 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
             if (level.isClientSide) {
                 return ItemInteractionResult.SUCCESS;
             }
-            KineticBlockEntity.switchToBlockState(level, pos, state.setValue(ENCASED, true));
+            KineticBlockEntity.switchToBlockState(level, pos, resetShafts(state.setValue(ENCASED, true)
+                    .setValue(GLASS_SHELL, false).setValue(BRASS_BASE, false), false));
+            playEncaseSound(level, pos);
+            return ItemInteractionResult.SUCCESS;
+        }
+        if (isBrassCasing(stack) && (!state.getValue(BRASS_BASE) || state.getValue(ENCASED)
+                || state.getValue(GLASS_SHELL))) {
+            if (level.isClientSide) {
+                return ItemInteractionResult.SUCCESS;
+            }
+            KineticBlockEntity.switchToBlockState(level, pos, resetShafts(state.setValue(ENCASED, false)
+                    .setValue(GLASS_SHELL, false).setValue(BRASS_BASE, true), true));
             playEncaseSound(level, pos);
             return ItemInteractionResult.SUCCESS;
         }
@@ -535,6 +579,12 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
     private static boolean isAndesiteCasing(ItemStack stack) {
         return net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem())
                 .equals(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", "andesite_casing"));
+    }
+
+    /** 与安山机壳一致，按注册名识别 Create 的黄铜机壳。 */
+    private static boolean isBrassCasing(ItemStack stack) {
+        return net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem())
+                .equals(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", "brass_casing"));
     }
 
     /** 包壳音效：照抄 Create {@code EncasableBlock#playEncaseSound} 的公式（新方块 place 音、(vol+1)/2、pitch×0.8）。 */

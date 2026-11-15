@@ -4,9 +4,9 @@
     "andesite_casing": "createcmpor:block/andesite_casing",
     "industrial_iron_block": "createcmpor:block/industrial_iron_block",
     "gearbox": "createcmpor:block/gearbox",
+    "io_extension_coupler": "createcmpor:block/io_extension_coupler",
     "axis": "createcmpor:block/axis",
     "axis_top": "createcmpor:block/axis_top",
-    "io_extension_coupler": "createcmpor:block/io_extension_coupler",
     "particle": "createcmpor:block/industrial_iron_block"
   },
   "elements": [
@@ -1367,6 +1367,74 @@
             11
           ],
           "texture": "#io_extension_coupler"
+        }
+      }
+    },
+    {
+      "from": [
+        5,
+        2,
+        5
+      ],
+      "to": [
+        11,
+        14,
+        11
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            5,
+            2,
+            11,
+            14
+          ],
+          "texture": "#gearbox"
+        },
+        "east": {
+          "uv": [
+            5,
+            2,
+            11,
+            14
+          ],
+          "texture": "#gearbox"
+        },
+        "south": {
+          "uv": [
+            5,
+            2,
+            11,
+            14
+          ],
+          "texture": "#gearbox"
+        },
+        "west": {
+          "uv": [
+            5,
+            2,
+            11,
+            14
+          ],
+          "texture": "#gearbox"
+        },
+        "up": {
+          "uv": [
+            5,
+            5,
+            11,
+            11
+          ],
+          "texture": "#gearbox"
+        },
+        "down": {
+          "uv": [
+            5,
+            5,
+            11,
+            11
+          ],
+          "texture": "#gearbox"
         }
       }
     },

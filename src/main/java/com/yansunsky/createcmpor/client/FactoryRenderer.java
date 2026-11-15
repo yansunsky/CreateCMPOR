@@ -68,13 +68,15 @@ public class FactoryRenderer extends KineticBlockEntityRenderer<FactoryBlockEnti
 
         BlockState blockState = be.getBlockState();
         Block block = blockState.getBlock();
-        if (!(block instanceof FactoryBlock factoryBlock)) {
+        if (!(block instanceof FactoryBlock)) {
             return;
         }
         if (!blockState.getValue(FactoryBlock.ENCASED)) {
-            // 展示模式：底面短轴同样必须在 Flywheel 早退之前画——展示模式下 Flywheel 视觉不画任何轴，
+            // 默认/黄铜底座及透明态已开的底座短轴需在 Flywheel 早退前画；展示态 Flywheel 不画轴，
             // 若把这段放到早退之后，开 Flywheel 的玩家会一根轴都看不到。
-            renderDisplayStub(be, blockState, ms, buffer, light);
+            if (FactoryBlock.isShaftVisible(blockState, Direction.DOWN)) {
+                renderDisplayStub(be, blockState, ms, buffer, light);
+            }
             return;
         }
 
@@ -98,7 +100,7 @@ public class FactoryRenderer extends KineticBlockEntityRenderer<FactoryBlockEnti
         // 故必须逐面重算。参照实现：createadditionallogistics:flexible_shaft 的
         // LowEntityKineticBlockEntityRenderer（同一写法）。
         for (Direction d : Direction.values()) {
-            if (!factoryBlock.hasShaftTowards(be.getLevel(), be.getBlockPos(), blockState, d)) {
+            if (!FactoryBlock.isShaftVisible(blockState, d)) {
                 continue;
             }
             Axis axis = d.getAxis();

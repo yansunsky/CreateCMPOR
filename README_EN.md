@@ -4,9 +4,24 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.17**
+> Current version: **0.5.20**
 
-## Recent Changes (0.5.16–0.5.17)
+## Recent Changes (0.5.20)
+
+- Factories now use a glass frame and andesite base by default. Right-clicking with Brass Casing changes only the base material.
+- Framed Glass switches to a fully transparent form, initially without a base or stress port. A Wrench click on the bottom face or the lowest 3 pixels of any horizontal side, including the boundary, toggles the andesite base and bottom port together.
+- Newly applied Andesite Casing starts with all six ports closed. Each face toggles independently, including top and bottom, with shallow openings like those on a gearbox.
+- Factory and IO Extension openings now have inner walls to eliminate the view through the block.
+- Saved port states are preserved. An older transparent factory with its bottom port enabled shows the optional base; a Wrench can turn it off.
+
+In-game user acceptance passed. The offline build and all **34 GameTests passed**, alongside checks of 44 models, 512 factory states and an isolated client. Transparent factories still have a full-block selection outline; tighter selection bounds and dynamic miniature collision remain future work.
+
+## 0.5.18–0.5.19 Instruments and IO Models
+
+- Stress outputs gained separate stress-utilization and RPM gauges, with precise readings in Create-style goggle tooltips.
+- Input, Parallel Input, Output and IO Extension models were redesigned. Parallel Inputs use brass, and each port type has a distinct appearance.
+
+## 0.5.16–0.5.17 Stress Input and Interaction Fixes
 
 - Fixed reversed stress input placement when connecting to an existing shaft. Normal placement and sneaking follow Create's creative motor controls.
 - Stress inputs continuously show rotation-direction indicators while wearing Engineer's Goggles within 16 blocks. Inactive inputs preview the configured direction without generating power; active inputs show their actual direction. Existing particles fade naturally after removing goggles.
@@ -38,7 +53,7 @@ This mod is a **remake of [CompactMachinesPOR](https://www.curseforge.com/minecr
 
 Author: **yansunsky** (LGPL-3.0)
 
-Every block ships with a **Ponder tutorial** (English & 简体中文); the factory block additionally shows its **three casing forms** and the full lifecycle.
+Every block ships with a **Ponder tutorial** (English & 简体中文); the factory block additionally demonstrates appearance changes and the full lifecycle. See below for the 0.5.20 appearance controls.
 
 ## How It Works
 
@@ -79,12 +94,19 @@ The goggles show which mode is currently active; mode changes are synced at most
 
 A solidified **Factory Block draws the whole production line inside itself as a working miniature**:
 
-- **Three casing forms** (switching never consumes materials):
-  - **Display form** (default): a 3px base, four corner posts, top rails and four glass panes — you can see the line through the glass;
-  - Right-click with Create's **Andesite Casing** → classic casing look, all six faces can be opened with a Wrench as shaft interfaces;
-  - Right-click with Create's **Framed Glass** → the built-in case comes off and only the base remains;
-  - **Sneak + Wrench** steps back one form at a time (case → casing → display form); once nothing is left to take off,
-    sneak-wrench picks the factory up (the drop carries the full block-entity data, so it can be rebuilt elsewhere).
+Appearance changes never consume materials:
+
+| Form / Control | Appearance and ports |
+|---|---|
+| **Default display form** | A 3px andesite base, glass frame and glass panels; only the bottom stress port is open. |
+| Right-click with Create's **Brass Casing** | Keeps the default glass frame and changes only the base to brass; only the bottom port is open. |
+| Right-click with Create's **Andesite Casing** | A six-sided casing, initially with every port closed. Wrench each face to toggle it independently, including top and bottom; openings are shallow recesses. |
+| Right-click with Create's **Framed Glass** | Hides the frame and base, initially with no stress port; the miniature remains visible. |
+
+In transparent form, Wrench the bottom face or the lowest **3px of any horizontal side, including the boundary**, to toggle the andesite base and bottom port together. The glass frame stays hidden. Transparent factories have no entity collision and retain a full-block selection outline, even with the optional base enabled.
+
+**Sneak + Wrench** restores a cased, brass or transparent factory directly to the default display form. Sneak-wrenching the default form **picks up the factory**, carrying its full block-entity data for placement elsewhere. Saved ports in older worlds are preserved; an older transparent factory with its bottom port open shows the optional base, which can be disabled with the same Wrench controls.
+
 - **What is rendered**: blocks are drawn with their real blockstates; rotating parts (shafts, gears, cogs, crushing wheels,
   grindstones, gearboxes, clutches, creative motors, water wheels, flywheels, turntables, encased fans, mechanical pumps,
   mechanical drills and more) **really rotate**; rotating contraptions such as mechanical/windmill bearings **turn together
@@ -103,11 +125,11 @@ A solidified **Factory Block draws the whole production line inside itself as a 
 |-------|-------------|
 | **Launcher Stick** (`launcher_stick`) | Right-click a room machine to start evaluation; right-click a factory to revert it. |
 | **Purification Launcher Stick** (`purification_stick`) | Right-click a room machine to start evaluation, but **clears container leftovers from the replica first** so the run settles through the empty-room path. The original room is untouched. See above. |
-| **Factory Block** (`factory_block`) | The result of evaluation. Default display form renders a working **miniature production line** inside the block (see above). Right-click with Andesite Casing for the classic casing look (six shaft faces, toggled with a Wrench), or with Framed Glass to remove the built-in case. Reproduces the line in RATE/REPLAY mode with its own input/output buffers and an internal mutually exclusive mode table. |
+| **Factory Block** (`factory_block`) | The result of evaluation. Default display form renders a working **miniature production line** inside the block (see above). Right-click with Brass Casing to change only the base, Andesite Casing for six independent shaft ports, or Framed Glass for a transparent form with an optional base and bottom port toggled by a Wrench. Reproduces the line in RATE/REPLAY mode with its own input/output buffers and an internal mutually exclusive mode table. |
 | **IO Extension Block** (`io_extension`) | Connects to the Create stress network like a normal shaft. **Axial ends** are stress interface faces (attach to factory openings / shafts / other extensions); **non-axial sides** forward the factory's item/fluid/energy buffers (input + output) reachable along the axial chain (pointing directly at the factory's own buffers, no item duplication). If both axial ends connect to two different factory buffers, it self-destructs to prevent duplication exploits. |
 | **Parallel Space Input Block** (`parallel_input_block`) | Like the input block, but each whitelisted item becomes one evaluation branch, producing one factory per item (stacked vertically). |
 | **Stress Input Block** (`stress_input`) | Inside the room; activates during evaluation as a stress source to measure real stress consumption. Right-click with an empty hand (creative) or use the scroll wheel on the slider box to adjust speed and direction (-256 to +256 RPM, default 16). |
-| **Stress Output Block** (`stress_output`) | Inside the room; activates during evaluation as a passive observer of available network stress. |
+| **Stress Output Block** (`stress_output`) | Inside the room; activates during evaluation as a passive observer of available network stress. Separate gauges show stress utilization and RPM; goggles show precise readings. |
 | **Input Block** (`input_block`) | Room port: right-click with an item/bucket to set a whitelist; feeds whitelisted items during evaluation. |
 | **Output Block** (`output_block`) | Room port: right-click with an item/bucket to set a whitelist; collects whitelisted products during evaluation. |
 | **Evaluator Block** (`evaluator_block`) | Intermediate state during evaluation (freezing/evaluating/solidifying); solidifies into a factory. |

@@ -3,7 +3,8 @@
     {
       "when": {
         "encased": "false",
-        "glass": "false"
+        "glass": "false",
+        "brass": "false"
       },
       "apply": {
         "model": "createcmpor:block/factory_display"
@@ -12,10 +13,31 @@
     {
       "when": {
         "encased": "false",
-        "glass": "true"
+        "glass": "false",
+        "brass": "true"
+      },
+      "apply": {
+        "model": "createcmpor:block/factory_display_brass"
+      }
+    },
+    {
+      "when": {
+        "encased": "false",
+        "glass": "true",
+        "shaft_down": "false"
       },
       "apply": {
         "model": "createcmpor:block/factory_display_glass"
+      }
+    },
+    {
+      "when": {
+        "encased": "false",
+        "glass": "true",
+        "shaft_down": "true"
+      },
+      "apply": {
+        "model": "createcmpor:block/factory_display_base"
       }
     },
     {
