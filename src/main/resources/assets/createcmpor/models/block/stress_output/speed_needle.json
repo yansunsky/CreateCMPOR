@@ -1,0 +1,77 @@
+{
+  "parent": "block/block",
+  "textures": {
+    "gauge": "createcmpor:block/gauge",
+    "particle": "createcmpor:block/andesite_casing"
+  },
+  "elements": [
+    {
+      "from": [
+        11.88,
+        7.2,
+        14.65
+      ],
+      "to": [
+        12.12,
+        8.85,
+        14.8
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            13.5,
+            4,
+            16,
+            4.5
+          ],
+          "texture": "#gauge"
+        },
+        "east": {
+          "uv": [
+            13.5,
+            4,
+            16,
+            4.5
+          ],
+          "texture": "#gauge"
+        },
+        "south": {
+          "uv": [
+            13.5,
+            4,
+            16,
+            4.5
+          ],
+          "texture": "#gauge"
+        },
+        "west": {
+          "uv": [
+            13.5,
+            4,
+            16,
+            4.5
+          ],
+          "texture": "#gauge"
+        },
+        "up": {
+          "uv": [
+            13.5,
+            4,
+            16,
+            4.5
+          ],
+          "texture": "#gauge"
+        },
+        "down": {
+          "uv": [
+            13.5,
+            4,
+            16,
+            4.5
+          ],
+          "texture": "#gauge"
+        }
+      }
+    }
+  ]
+}

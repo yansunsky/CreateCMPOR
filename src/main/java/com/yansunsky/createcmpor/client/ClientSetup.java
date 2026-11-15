@@ -37,7 +37,8 @@ import java.util.Map;
  * <ul>
  *     <li><b>Flywheel visual</b>（{@link SingleAxisRotatingVisual#shaft}）——当 Flywheel 引擎可用时
  *         由它渲染随转速旋转的传动杆。这是主路径（运行时通常有 Flywheel）。</li>
- *     <li><b>{@link ShaftRenderer}（原版 BER）</b>——仅在无 Flywheel 时兜底渲染。</li>
+ *     <li><b>{@link ShaftRenderer}（原版 BER）</b>——仅在无 Flywheel 时兜底渲染传动杆；
+ *         应力输出的 {@link StressOutputRenderer} 在两种路径下都会继续绘制双表针。</li>
  * </ul>
  *
  * <p>注意：应力输出方块虽然不提供转速（被动观察者），但它的网络中可能有其他应力源驱动它旋转，
@@ -54,6 +55,7 @@ import java.util.Map;
 public class ClientSetup {
 
     public ClientSetup(ModContainer container) {
+        StressOutputPartials.init();
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
     }
 
@@ -61,7 +63,7 @@ public class ClientSetup {
     public static void registerRenderers(EntityRenderersEvent.RegisterRenderers event) {
         event.registerBlockEntityRenderer(ModBlockEntities.IO_EXTENSION.get(), ShaftRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.STRESS_INPUT.get(), ShaftRenderer::new);
-        event.registerBlockEntityRenderer(ModBlockEntities.STRESS_OUTPUT.get(), ShaftRenderer::new);
+        event.registerBlockEntityRenderer(ModBlockEntities.STRESS_OUTPUT.get(), StressOutputRenderer::new);
         event.registerBlockEntityRenderer(ModBlockEntities.FACTORY.get(), FactoryRenderer::new);
         CreateCMPOR.LOGGER.debug("[CreateCMPOR] 已注册 ShaftRenderer BER 兜底");
     }

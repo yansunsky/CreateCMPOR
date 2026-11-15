@@ -1,6 +1,5 @@
 package com.yansunsky.createcmpor.block;
 
-import com.simibubi.create.content.kinetics.gauge.GaugeBlock;
 import com.yansunsky.createcmpor.init.ModBlockEntities;
 import com.simibubi.create.content.kinetics.base.DirectionalKineticBlock;
 import com.simibubi.create.foundation.block.IBE;
@@ -19,13 +18,14 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
  * 应力输出方块（放置于压缩空间内部）。
  *
- * <p>复用 Create 应力表（stressometer）的外观。继承 {@link DirectionalKineticBlock}，
- * 沿 {@code FACING} 方向接入 Create 应力网络。
+ * <p>双表盘同时显示网络负载与实际转速。继承 {@link DirectionalKineticBlock}，
+ * 沿 {@code FACING} 轴的两端接入 Create 应力网络。
  *
  * <p>与应力输入方块不同，本方块<b>不作为应力源</b>，而是被动观察者：
  * 它接入现有应力网络，但不提供任何虚拟容量或转速。
@@ -39,6 +39,38 @@ public class StressOutputBlock extends DirectionalKineticBlock implements IBE<St
 
     public static final BooleanProperty ACTIVE = BlockStateProperties.POWERED;
 
+    private static final VoxelShape[] SHAPES = createShapes();
+
+    private static VoxelShape[] createShapes() {
+        VoxelShape body = Shapes.or(box(2, 2, 1, 14, 14, 13), box(1, 2, 13, 15, 14, 15));
+        VoxelShape vertical = Shapes.or(body, box(5, 1, 5, 11, 15, 11), box(6, 0, 6, 10, 16, 10));
+        VoxelShape horizontal = Shapes.or(body, box(1, 5, 5, 15, 11, 11), box(0, 6, 6, 16, 10, 10));
+        VoxelShape[] shapes = new VoxelShape[Direction.values().length];
+        for (Direction facing : Direction.values()) {
+            VoxelShape shape = facing.getAxis() == Direction.Axis.Y ? vertical : horizontal;
+            for (int turn = 0; turn < getModelYRotation(facing) / 90; turn++) {
+                VoxelShape[] rotated = {Shapes.empty()};
+                // Blockstate Y+ is a negative right-handed rotation: SOUTH turns WEST.
+                shape.forAllBoxes((minX, minY, minZ, maxX, maxY, maxZ) ->
+                        rotated[0] = Shapes.or(rotated[0], Shapes.box(
+                                1 - maxZ, minY, minX, 1 - minZ, maxY, maxX)));
+                shape = rotated[0];
+            }
+            shapes[facing.ordinal()] = shape;
+        }
+        return shapes;
+    }
+
+    /** Shared by the collision shape and the client needles; both panels stay upright. */
+    public static int getModelYRotation(Direction facing) {
+        return switch (facing) {
+            case DOWN, EAST -> 0;
+            case UP, WEST -> 180;
+            case NORTH -> 270;
+            case SOUTH -> 90;
+        };
+    }
+
     public StressOutputBlock(Properties properties) {
         super(properties);
         registerDefaultState(defaultBlockState().setValue(ACTIVE, false));
@@ -46,16 +78,7 @@ public class StressOutputBlock extends DirectionalKineticBlock implements IBE<St
 
     @Override
     public VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        Direction shaft = state.getValue(FACING);
-        // Our FACING is the shaft axis; Create's gauge FACING is the panel normal.
-        // Match the existing gauge/base and gauge/base_wall blockstate rotations.
-        Direction panel = switch (shaft) {
-            case DOWN, EAST -> Direction.SOUTH;
-            case UP, WEST -> Direction.NORTH;
-            case NORTH -> Direction.EAST;
-            case SOUTH -> Direction.WEST;
-        };
-        return GaugeBlock.GAUGE.get(panel, shaft.getAxis() == Direction.Axis.X);
+        return SHAPES[state.getValue(FACING).ordinal()];
     }
 
     @Override

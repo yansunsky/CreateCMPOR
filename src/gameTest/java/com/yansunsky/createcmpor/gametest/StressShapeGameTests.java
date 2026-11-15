@@ -1,5 +1,7 @@
 package com.yansunsky.createcmpor.gametest;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.simibubi.create.AllBlocks;
 import com.simibubi.create.foundation.blockEntity.behaviour.ValueBoxTransform;
 import com.yansunsky.createcmpor.block.StressInputBlock;
@@ -12,7 +14,6 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.GameType;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
@@ -23,6 +24,11 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 
 /** Collision and real outline-ray checks; visual input acceptance remains a client check. */
 @GameTestHolder("createcmpor")
@@ -64,35 +70,99 @@ public final class StressShapeGameTests {
     }
 
     @GameTest(template = "io_fixture", timeoutTicks = 100)
-    public static void output_shape_follows_existing_gauge_model_rotations(GameTestHelper helper) {
+    public static void output_shell_panels_and_through_shaft_follow_all_six_facings(GameTestHelper helper) {
         BlockPos pos = helper.absolutePos(SUBJECT);
-        var context = CollisionContext.of(helper.makeMockPlayer(GameType.CREATIVE));
+        var player = helper.makeMockPlayer(GameType.CREATIVE);
+        var context = CollisionContext.of(player);
+        AABB fallingPlayer = new AABB(.2, 2, .2, .8, 3.8, .8);
+        int checked = 0;
+        JsonObject variants = outputModelVariants(helper);
         for (Direction shaft : Direction.values()) {
-            // Integer collision extents of the current gauge model, excluding its 0.05px z-fighting offsets.
-            VoxelShape base = switch (shaft) {
-                case DOWN -> Block.box(1, 0, 0, 15, 16, 2);
-                case UP -> Block.box(1, 0, 14, 15, 16, 16);
-                case NORTH -> Block.box(0, 1, 0, 2, 15, 16);
-                case SOUTH -> Block.box(14, 1, 0, 16, 15, 16);
-                case WEST -> Block.box(0, 1, 14, 16, 15, 16);
-                case EAST -> Block.box(0, 1, 0, 16, 15, 2);
+            // Independent world-facing truth: canonical SOUTH panel, rotated only around Y.
+            Direction front = switch (shaft) {
+                case DOWN, EAST -> Direction.SOUTH;
+                case UP, WEST -> Direction.NORTH;
+                case NORTH -> Direction.EAST;
+                case SOUTH -> Direction.WEST;
             };
-            VoxelShape body = switch (shaft.getAxis()) {
-                case X -> Block.box(1, 2, 2, 15, 14, 14);
-                case Y -> Block.box(2, 1, 2, 14, 15, 14);
-                case Z -> Block.box(2, 2, 1, 14, 14, 15);
-            };
-            VoxelShape expected = Shapes.or(base, body);
             for (boolean active : new boolean[]{false, true}) {
+                String label = shaft + "/" + active;
+                JsonObject variant = variants.getAsJsonObject("facing=" + shaft.getSerializedName() + ",powered=" + active);
+                helper.assertTrue(variant != null, "Output blockstate must define " + label);
+                String model = "createcmpor:block/stress_output/"
+                        + (shaft.getAxis() == Direction.Axis.Y ? "vertical" : "horizontal");
+                int expectedY = switch (shaft) {
+                    case DOWN, EAST -> 0;
+                    case UP, WEST -> 180;
+                    case NORTH -> 270;
+                    case SOUTH -> 90;
+                };
+                helper.assertTrue(variant.get("model").getAsString().equals(model)
+                                && (!variant.has("x") || variant.get("x").getAsInt() == 0)
+                                && (!variant.has("y") ? 0 : variant.get("y").getAsInt()) == expectedY,
+                        "Actual model JSON must use the upright canonical rotation: " + label);
                 BlockState state = ModBlocks.STRESS_OUTPUT.get().defaultBlockState()
                         .setValue(StressOutputBlock.FACING, shaft).setValue(StressOutputBlock.ACTIVE, active);
                 helper.setBlock(SUBJECT, state);
-                assertSameShape(helper, state.getShape(helper.getLevel(), pos, context), expected,
-                        "Output outline must follow gauge model: " + shaft + "/" + active);
-                assertSameShape(helper, state.getCollisionShape(helper.getLevel(), pos, context), expected,
-                        "Output collision must follow gauge model: " + shaft + "/" + active);
+                VoxelShape outline = state.getShape(helper.getLevel(), pos, context);
+                VoxelShape collision = state.getCollisionShape(helper.getLevel(), pos, context);
+                assertSameShape(helper, collision, outline, "Output player collision/outline: " + label);
+                helper.assertTrue(ModBlocks.STRESS_OUTPUT.get().getRotationAxis(state) == shaft.getAxis(),
+                        "Output rotation axis must follow shaft: " + label);
+                for (Direction side : Direction.values())
+                    helper.assertTrue(ModBlocks.STRESS_OUTPUT.get().hasShaftTowards(helper.getLevel(), pos, state, side)
+                                    == (side.getAxis() == shaft.getAxis()),
+                            "Only both ends of the through shaft may connect: " + label + "/" + side);
+
+                // Probe both sides of each shell/panel boundary, rather than copying shape boxes.
+                outputProbe(helper, outline, front, 2.5, 3, 1.5, true, "back of shell", label);
+                outputProbe(helper, outline, front, 2.5, 3, .5, false, "behind shell", label);
+                outputProbe(helper, outline, front, 2.5, 3, 8, true, "inside shell side", label);
+                outputProbe(helper, outline, front, 1.5, 3, 8, false, "outside shell side", label);
+                for (double height : new double[]{2.5, 13.5})
+                    outputProbe(helper, outline, front, 1.5, height, 14.5, true, "upright panel", label);
+                for (double height : new double[]{1.5, 14.5})
+                    outputProbe(helper, outline, front, 1.5, height, 14.5, false, "beyond panel height", label);
+                outputProbe(helper, outline, front, .5, 3, 14.5, false, "outside panel width", label);
+                outputProbe(helper, outline, front, 1.5, 3, 15.5, false, "beyond panel front", label);
+                if (shaft.getAxis() == Direction.Axis.Y) {
+                    outputProbe(helper, outline, front, 8, .5, 8, true, "lower shaft tip", label);
+                    outputProbe(helper, outline, front, 8, 15.5, 8, true, "upper shaft tip", label);
+                    outputProbe(helper, outline, front, 5.5, 1.5, 8, true, "vertical bearing", label);
+                    outputProbe(helper, outline, front, 4.5, 1.5, 8, false, "outside vertical bearing", label);
+                } else {
+                    outputProbe(helper, outline, front, .5, 8, 8, true, "first shaft tip", label);
+                    outputProbe(helper, outline, front, 15.5, 8, 8, true, "second shaft tip", label);
+                    outputProbe(helper, outline, front, 1.5, 5.5, 8, true, "horizontal bearing", label);
+                    outputProbe(helper, outline, front, 1.5, 4.5, 8, false, "outside horizontal bearing", label);
+                    double feet = 2 + collision.collide(Direction.Axis.Y, fallingPlayer, -2);
+                    helper.assertTrue(Math.abs(feet - 14 / 16d) < 1e-7,
+                            "Horizontal output standing height must be 14/16: " + label);
+                }
+                double volume = collision.toAabbs().stream()
+                        .mapToDouble(box -> box.getXsize() * box.getYsize() * box.getZsize()).sum();
+                helper.assertTrue(volume > 0 && volume < 1,
+                        "Output collision must leave empty space inside its block cell: " + label);
+                for (double height : new double[]{3, 8, 13}) {
+                    Vec3 start = outputModelPoint(front, 1.5, height, 32).add(Vec3.atLowerCornerOf(pos));
+                    Vec3 end = outputModelPoint(front, 1.5, height, 8).add(Vec3.atLowerCornerOf(pos));
+                    var hit = helper.getLevel().clip(new ClipContext(start, end, ClipContext.Block.OUTLINE,
+                            ClipContext.Fluid.NONE, player));
+                    Vec3 expected = outputModelPoint(front, 1.5, height, 15).add(Vec3.atLowerCornerOf(pos));
+                    helper.assertTrue(hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos)
+                                    && hit.getDirection() == front && hit.getLocation().distanceToSqr(expected) < 1e-10,
+                            "Player outline ray must hit the upright panel at 15/16: " + label + "/" + height);
+                }
+                Vec3 cornerStart = outputModelPoint(front, .5, .5, 32).add(Vec3.atLowerCornerOf(pos));
+                Vec3 cornerEnd = outputModelPoint(front, .5, .5, 8).add(Vec3.atLowerCornerOf(pos));
+                var cornerHit = helper.getLevel().clip(new ClipContext(cornerStart, cornerEnd,
+                        ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                helper.assertTrue(cornerHit.getType() == HitResult.Type.MISS,
+                        "Outline ray must pass through the empty shell corner: " + label);
+                checked++;
             }
         }
+        helper.assertTrue(checked == 12, "Must verify six output facings in both active states");
         helper.succeed();
     }
 
@@ -127,6 +197,33 @@ public final class StressShapeGameTests {
         }
         helper.assertTrue(checked == 40, "Must check every visible control face in both active states");
         helper.succeed();
+    }
+
+    private static JsonObject outputModelVariants(GameTestHelper helper) {
+        String path = "/assets/createcmpor/blockstates/stress_output.json";
+        try (InputStream stream = StressShapeGameTests.class.getResourceAsStream(path)) {
+            helper.assertTrue(stream != null, "Output blockstate JSON must be present on the runtime classpath");
+            return JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8))
+                    .getAsJsonObject().getAsJsonObject("variants");
+        } catch (IOException failure) {
+            throw new AssertionError("Cannot read output model variants", failure);
+        }
+    }
+
+    private static Vec3 outputModelPoint(Direction front, double x, double y, double z) {
+        Vec3 right = Vec3.atLowerCornerOf(front.getCounterClockWise().getNormal());
+        Vec3 outward = Vec3.atLowerCornerOf(front.getNormal());
+        return new Vec3(.5, y / 16d, .5).add(right.scale((x - 8) / 16d))
+                .add(outward.scale((z - 8) / 16d));
+    }
+
+    private static void outputProbe(GameTestHelper helper, VoxelShape shape, Direction front,
+                                    double x, double y, double z, boolean occupied, String probe, String label) {
+        Vec3 point = outputModelPoint(front, x, y, z);
+        VoxelShape sample = Shapes.create(new AABB(point.x - 1e-5, point.y - 1e-5, point.z - 1e-5,
+                point.x + 1e-5, point.y + 1e-5, point.z + 1e-5));
+        helper.assertTrue(Shapes.joinIsNotEmpty(shape, sample, BooleanOp.AND) == occupied,
+                "Output probe " + probe + ": " + label);
     }
 
     private static void assertSameShape(GameTestHelper helper, VoxelShape actual, VoxelShape expected, String message) {
