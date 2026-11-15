@@ -86,8 +86,8 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
     /**
      * 展示模式下是否已用 Create 的「边框玻璃」切换为透明态。
      *
-     * <p>默认 {@code false} = 可见玻璃框与底座；{@code true} = 隐藏玻璃框且无实体碰撞，
-     * 底座及底口由 {@link #SHAFT_DOWN} 控制，初次切入为关闭。完整选择盒保留，沿用旧属性名与默认值。
+     * <p>默认 {@code false} = 可见玻璃框与底座；{@code true} = 隐藏玻璃框，微缩内容无实体碰撞。
+     * 底座、底口及底座碰撞由 {@link #SHAFT_DOWN} 控制，初次切入为关闭。完整选择盒保留。
      * 只在 {@code ENCASED=false}（展示模式）下有意义。
      *
      * <p>透明态只允许底部传动，残留的其他面开关不提供接口；
@@ -97,6 +97,9 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
 
     /** 可见展示态的黄铜底座；与安山机壳、透明态互斥，旧存档默认 false。 */
     public static final BooleanProperty BRASS_BASE = BooleanProperty.create("brass");
+
+    /** 透明态可选底座：与可见底座一致，高 3 像素；微缩内容不参与碰撞。 */
+    private static final VoxelShape TRANSPARENT_BASE_SHAPE = Block.box(0, 0, 0, 16, 3, 16);
 
     static {
         SHAFT_BY_FACE.put(Direction.NORTH, SHAFT_NORTH);
@@ -403,9 +406,11 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
 
     @Override
     public VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        // 透明态（含已开启底座）让实体穿过；选择盒沿用完整方块，内部快照不参与碰撞。
-        return !state.getValue(ENCASED) && state.getValue(GLASS_SHELL)
-                ? Shapes.empty() : super.getCollisionShape(state, level, pos, context);
+        // 透明态只让已显示的底座参与碰撞；选择盒保持完整，内部快照仍无碰撞。
+        if (!state.getValue(ENCASED) && state.getValue(GLASS_SHELL)) {
+            return state.getValue(SHAFT_DOWN) ? TRANSPARENT_BASE_SHAPE : Shapes.empty();
+        }
+        return super.getCollisionShape(state, level, pos, context);
     }
 
     @Nullable

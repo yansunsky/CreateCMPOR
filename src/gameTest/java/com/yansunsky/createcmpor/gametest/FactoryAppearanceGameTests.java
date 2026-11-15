@@ -13,6 +13,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -64,7 +65,7 @@ public final class FactoryAppearanceGameTests {
     }
 
     @GameTest(template = "io_fixture", timeoutTicks = 100)
-    public static void only_transparent_factory_loses_collision_but_keeps_selection(GameTestHelper helper) {
+    public static void transparent_base_collision_preserves_full_selection(GameTestHelper helper) {
         Player player = helper.makeMockPlayer(GameType.SURVIVAL);
         BlockPos absolute = helper.absolutePos(FACTORY);
         for (String material : new String[]{null, "brass_casing", "andesite_casing", "framed_glass"}) {
@@ -79,11 +80,21 @@ public final class FactoryAppearanceGameTests {
                 }
                 BlockState state = helper.getBlockState(FACTORY);
                 VoxelShape collision = state.getCollisionShape(helper.getLevel(), absolute, CollisionContext.of(player));
-                helper.assertTrue(collision.isEmpty() == transparent,
-                        "Only transparent appearance may lose entity collision, with or without its base: " + material);
+                boolean empty = transparent && base == 0;
+                VoxelShape expected = transparent
+                        ? (empty ? Shapes.empty() : Shapes.box(0, 0, 0, 1, 3.0 / 16.0, 1))
+                        : Shapes.block();
+                helper.assertTrue(!Shapes.joinIsNotEmpty(collision, expected, BooleanOp.NOT_SAME)
+                                && !Shapes.joinIsNotEmpty(state.getCollisionShape(helper.getLevel(), absolute),
+                                expected, BooleanOp.NOT_SAME),
+                        "Context and cached collision queries must match the visible base: " + material + "/" + base);
                 double travel = collision.collide(Direction.Axis.X, new AABB(-0.8, 0.1, 0.2, -0.2, 0.9, 0.8), 2);
-                helper.assertTrue(transparent ? travel == 2 : travel < 2,
-                        "Transparent factories must allow passage even with their base enabled: " + material);
+                helper.assertTrue(empty ? travel == 2 : travel < 2,
+                        "Only a transparent factory without its base may allow passage below 3px: " + material);
+                double upperTravel = collision.collide(Direction.Axis.X,
+                        new AABB(-0.8, 0.25, 0.2, -0.2, 0.9, 0.8), 2);
+                helper.assertTrue(transparent ? upperTravel == 2 : upperTravel < 2,
+                        "Transparent miniature contents must remain non-colliding above the base: " + material);
                 helper.assertTrue(!Shapes.joinIsNotEmpty(state.getShape(helper.getLevel(), absolute),
                                 Shapes.block(), BooleanOp.NOT_SAME),
                         "Every appearance must retain a complete selection cube: " + material);
@@ -98,6 +109,34 @@ public final class FactoryAppearanceGameTests {
                 }
             }
         }
+        helper.succeed();
+    }
+
+    @GameTest(template = "io_fixture", timeoutTicks = 100)
+    public static void transparent_base_supports_entity_and_releases_it_when_hidden(GameTestHelper helper) {
+        Player player = helper.makeMockPlayer(GameType.SURVIVAL);
+        helper.setBlock(FACTORY, displayState(helper));
+        applyMaterial(helper, player, "framed_glass");
+        BlockPos absolute = helper.absolutePos(FACTORY);
+        useWrench(helper, player, Direction.DOWN, false);
+
+        ItemEntity item = new ItemEntity(helper.getLevel(), absolute.getX() + 0.5,
+                absolute.getY() + 0.75, absolute.getZ() + 0.5,
+                new ItemStack(ModBlocks.FACTORY.get().asItem()));
+        item.move(MoverType.SELF, new Vec3(0, -1, 0));
+        helper.assertTrue(Math.abs(item.getBoundingBox().minY - (absolute.getY() + 3.0 / 16.0)) < 1.0e-7,
+                "An entity must land on the enabled base at exactly 3px, without standing on miniature contents");
+
+        item.setPos(absolute.getX() - 0.25, absolute.getY() + 0.5, absolute.getZ() + 0.5);
+        item.move(MoverType.SELF, new Vec3(1.5, 0, 0));
+        helper.assertTrue(Math.abs(item.getX() - (absolute.getX() + 1.25)) < 1.0e-7,
+                "An entity above the base must cross the transparent miniature freely");
+
+        useWrench(helper, player, Direction.DOWN, false);
+        item.setPos(absolute.getX() + 0.5, absolute.getY() + 0.75, absolute.getZ() + 0.5);
+        item.move(MoverType.SELF, new Vec3(0, -1, 0));
+        helper.assertTrue(Math.abs(item.getBoundingBox().minY - (absolute.getY() - 0.25)) < 1.0e-7,
+                "Hiding the base with the wrench must immediately remove its entity collision");
         helper.succeed();
     }
 

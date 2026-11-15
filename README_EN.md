@@ -4,9 +4,16 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.20**
+> Current version: **0.5.21**
 
-## Recent Changes (0.5.20)
+## Recent Changes (0.5.21)
+
+- Enabling a transparent factory’s base and bottom stress port now also enables **3-pixel-high base collision**. Hiding the base removes that collision.
+- Miniature contents above the base remain non-colliding. The full-block selection outline and existing Wrench controls are preserved.
+
+The offline build and all **35 GameTests passed**, covering base support, passage above the base, and collision removal when hidden. Player testing of this collision fix is still pending.
+
+## 0.5.20 Factory Appearances and Ports
 
 - Factories now use a glass frame and andesite base by default. Right-clicking with Brass Casing changes only the base material.
 - Framed Glass switches to a fully transparent form, initially without a base or stress port. A Wrench click on the bottom face or the lowest 3 pixels of any horizontal side, including the boundary, toggles the andesite base and bottom port together.
@@ -103,7 +110,7 @@ Appearance changes never consume materials:
 | Right-click with Create's **Andesite Casing** | A six-sided casing, initially with every port closed. Wrench each face to toggle it independently, including top and bottom; openings are shallow recesses. |
 | Right-click with Create's **Framed Glass** | Hides the frame and base, initially with no stress port; the miniature remains visible. |
 
-In transparent form, Wrench the bottom face or the lowest **3px of any horizontal side, including the boundary**, to toggle the andesite base and bottom port together. The glass frame stays hidden. Transparent factories have no entity collision and retain a full-block selection outline, even with the optional base enabled.
+In transparent form, Wrench the bottom face or the lowest **3px of any horizontal side, including the boundary**, to toggle the andesite base and bottom port together. The glass frame stays hidden. Transparent factories retain a full-block selection outline. With the base hidden they have no entity collision; enabling the base adds a 3px-high collision slab, while miniature contents above it remain non-colliding.
 
 **Sneak + Wrench** restores a cased, brass or transparent factory directly to the default display form. Sneak-wrenching the default form **picks up the factory**, carrying its full block-entity data for placement elsewhere. Saved ports in older worlds are preserved; an older transparent factory with its bottom port open shows the optional base, which can be disabled with the same Wrench controls.
 
