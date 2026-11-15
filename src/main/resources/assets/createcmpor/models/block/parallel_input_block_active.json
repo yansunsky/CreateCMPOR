@@ -1,0 +1,6 @@
+{
+  "parent": "createcmpor:block/parallel_input_block",
+  "textures": {
+    "io_parallel_port": "createcmpor:block/io_parallel_port_active"
+  }
+}

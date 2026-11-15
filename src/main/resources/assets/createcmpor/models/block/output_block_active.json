@@ -1,0 +1,6 @@
+{
+  "parent": "createcmpor:block/output_block",
+  "textures": {
+    "io_output_grille": "createcmpor:block/io_output_grille_active"
+  }
+}

@@ -4,7 +4,7 @@
       "model": "createcmpor:block/output_block"
     },
     "active=true": {
-      "model": "createcmpor:block/output_block"
+      "model": "createcmpor:block/output_block_active"
     }
   }
 }

@@ -4,7 +4,7 @@
       "model": "createcmpor:block/parallel_input_block"
     },
     "active=true": {
-      "model": "createcmpor:block/parallel_input_block"
+      "model": "createcmpor:block/parallel_input_block_active"
     }
   }
 }

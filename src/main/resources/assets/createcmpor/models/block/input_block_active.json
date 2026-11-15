@@ -1,0 +1,6 @@
+{
+  "parent": "createcmpor:block/input_block",
+  "textures": {
+    "io_input_port": "createcmpor:block/io_input_port_active"
+  }
+}

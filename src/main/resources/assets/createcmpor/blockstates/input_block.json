@@ -4,7 +4,7 @@
       "model": "createcmpor:block/input_block"
     },
     "active=true": {
-      "model": "createcmpor:block/input_block"
+      "model": "createcmpor:block/input_block_active"
     }
   }
 }
