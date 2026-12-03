@@ -1982,11 +1982,11 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
                     .style(ChatFormatting.GRAY)
                     .forGoggles(tooltip, 1);
         }
-        // 自定义行：所需/提供的应力总量（SU），方便玩家直接看到需要消耗多少应力
-        StressProfile profile = FactoryStressAccess.get(this);
-        if (!profile.isEmpty()) {
+        // 自定义行只显示配置的应力输入，实际输出容量由 Create 的父类显示。
+        float inputSU = FactoryStressAccess.get(this).inputSU();
+        if (inputSU > 0) {
             net.createmod.catnip.lang.Lang.builder("createcmpor")
-                    .translate("tooltip.factory.stress", profile.inputSU(), profile.outputSU())
+                    .translate("tooltip.factory.stress_input", inputSU)
                     .forGoggles(tooltip, 1);
         }
         net.createmod.catnip.lang.Lang.builder("createcmpor")

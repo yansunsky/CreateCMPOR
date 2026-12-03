@@ -1,5 +1,12 @@
 package com.yansunsky.createcmpor.item;
 
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+
+import java.util.List;
+
 /**
  * 净化启动棒。
  *
@@ -17,5 +24,13 @@ public class PurificationStickItem extends LauncherStickItem {
 
     public PurificationStickItem(Properties properties) {
         super(properties);
+    }
+
+    @Override
+    public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+        super.appendHoverText(stack, context, tooltip, flag);
+        tooltip.add(Component.translatable(TOOLTIP_KEY + ".regular").withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.translatable(TOOLTIP_KEY).withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.translatable(TOOLTIP_KEY + ".fallback").withStyle(ChatFormatting.DARK_GRAY));
     }
 }

@@ -2,6 +2,7 @@
   "parent": "block/block",
   "textures": {
     "sample_andesite": "createcmpor:block/andesite_casing",
+    "shaft_socket": "create:block/gearbox",
     "framed_glass": "create:block/palettes/framed_glass",
     "particle": "createcmpor:block/andesite_casing"
   },
@@ -39,11 +40,11 @@
         "south": {
           "uv": [
             0,
-            15,
+            8,
             16,
-            16
+            9
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         },
         "west": {
           "uv": [
@@ -70,7 +71,7 @@
             16,
             16
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         }
       }
     },
@@ -89,11 +90,11 @@
         "north": {
           "uv": [
             0,
-            15,
+            8,
             16,
-            16
+            9
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         },
         "east": {
           "uv": [
@@ -138,7 +139,7 @@
             16,
             5
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         }
       }
     },
@@ -166,11 +167,11 @@
         "east": {
           "uv": [
             5,
-            15,
+            8,
             11,
-            16
+            9
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         },
         "south": {
           "uv": [
@@ -206,7 +207,7 @@
             5,
             11
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         }
       }
     },
@@ -252,11 +253,11 @@
         "west": {
           "uv": [
             5,
-            15,
+            8,
             11,
-            16
+            9
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         },
         "up": {
           "uv": [
@@ -274,7 +275,7 @@
             16,
             11
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         }
       }
     },
@@ -342,7 +343,7 @@
             16,
             16
           ],
-          "texture": "#sample_andesite"
+          "texture": "#shaft_socket"
         }
       }
     },

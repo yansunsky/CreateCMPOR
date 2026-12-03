@@ -70,6 +70,8 @@ public final class ModPonderScenes {
                 CreateCMPOR.MOD_ID, "factory_block");
         ResourceLocation launcherStick = ResourceLocation.fromNamespaceAndPath(
                 CreateCMPOR.MOD_ID, "launcher_stick");
+        ResourceLocation purificationStick = ResourceLocation.fromNamespaceAndPath(
+                CreateCMPOR.MOD_ID, "purification_stick");
         helper.forComponents(factoryBlock)
                 .addStoryBoard("factory_block/machine1", FactoryScenes::machine, AllPonderTags.SYSTEM)
                 .addStoryBoard("factory_block/machine2", FactoryScenes::evaluatorStart, AllPonderTags.SYSTEM)
@@ -80,7 +82,7 @@ public final class ModPonderScenes {
                 .addStoryBoard("factory_block/baoke1", FactoryScenes::casingApply, AllPonderTags.SYSTEM)
                 .addStoryBoard("factory_block/baoke2", FactoryScenes::casingEncased, AllPonderTags.SYSTEM)
                 .addStoryBoard("factory_block/baoke3", FactoryScenes::casingGlass, AllPonderTags.SYSTEM);
-        helper.forComponents(launcherStick)
+        helper.forComponents(launcherStick, purificationStick)
                 .addStoryBoard("factory_block/machine1", FactoryScenes::machine, AllPonderTags.SYSTEM)
                 .addStoryBoard("factory_block/machine2", FactoryScenes::evaluatorStart, AllPonderTags.SYSTEM)
                 .addStoryBoard("factory_block/machine4", FactoryScenes::solidified, AllPonderTags.SYSTEM)

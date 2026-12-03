@@ -4,9 +4,16 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.21**
+> Current version: **0.5.22**
 
-## Recent Changes (0.5.21)
+## Recent changes (0.5.22)
+
+- Localized the creative tab title. It now reads `Create: Compression Factory` in English.
+- Used the Create gearbox texture for the square recess around the default factory’s bottom shaft.
+- Added purification tooltips and shared the regular launcher stick’s W Ponder scenes with the Purification Launcher Stick.
+- Factory tooltips show a custom stress line only when there is stress input. Create’s goggles display output capacity.
+
+## 0.5.21 Transparent factory base collision
 
 - Enabling a transparent factory’s base and bottom stress port now also enables **3-pixel-high base collision**. Hiding the base removes that collision.
 - Miniature contents above the base remain non-colliding. The full-block selection outline and existing Wrench controls are preserved.

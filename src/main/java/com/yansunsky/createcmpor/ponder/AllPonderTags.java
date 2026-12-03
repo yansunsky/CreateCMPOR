@@ -52,6 +52,7 @@ public final class AllPonderTags {
                 .add(loc(CreateCMPOR.MOD_ID, "parallel_input_block"))
                 .add(loc(CreateCMPOR.MOD_ID, "factory_block"))
                 .add(loc(CreateCMPOR.MOD_ID, "launcher_stick"))
+                .add(loc(CreateCMPOR.MOD_ID, "purification_stick"))
                 // Compact Machines 房间机器（新世界默认 new_machine；machine 旧名兼容）
                 .add(loc("compactmachines", "new_machine"))
                 .add(loc("compactmachines", "machine"));

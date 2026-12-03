@@ -292,10 +292,8 @@ public class FactoryBlockItem extends BlockItem {
         }
         CompoundTag profile = attachments.getCompound("createcmpor:stress_profile");
         float inputSU = profile.getFloat("input_su");
-        float outputSU = profile.getFloat("output_su");
-        if (inputSU > 0 || outputSU > 0) {
-            tooltip.add(Component.translatable("createcmpor.tooltip.factory.stress",
-                            inputSU, outputSU)
+        if (inputSU > 0) {
+            tooltip.add(Component.translatable("createcmpor.tooltip.factory.stress_input", inputSU)
                     .withStyle(ChatFormatting.GRAY));
         }
     }
