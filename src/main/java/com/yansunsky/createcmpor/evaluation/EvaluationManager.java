@@ -6,6 +6,7 @@ import com.yansunsky.createcmpor.Config;
 import com.yansunsky.createcmpor.CreateCMPOR;
 import com.yansunsky.createcmpor.block.EvaluatorBlockEntity;
 import com.yansunsky.createcmpor.block.FactoryBlockEntity;
+import com.yansunsky.createcmpor.block.ParallelInputBlockEntity;
 import com.yansunsky.createcmpor.init.ModBlocks;
 import com.yansunsky.createcmpor.init.ModItems;
 import dev.compactmods.machines.api.CompactMachines;
@@ -91,8 +92,13 @@ public final class EvaluationManager {
         if (data.sessionByRoom(roomCode).isPresent() || data.sessionByMachine(machinePos).isPresent()) {
             return StartResult.failure(Component.translatable("message.createcmpor.evaluation.already_running"));
         }
-        if (CompactMachines.room(server, roomCode).isEmpty()) {
+        RoomInstance room = CompactMachines.room(server, roomCode).orElse(null);
+        if (room == null) {
             return StartResult.failure(Component.translatable("message.createcmpor.evaluation.room_missing", roomCode));
+        }
+        ServerLevel roomLevel = room.level();
+        if (roomLevel == null) {
+            return StartResult.failure(Component.translatable("message.createcmpor.evaluation.dimension_missing"));
         }
         // 闸门（0.5.0，T2b）：一个房间只允许一台工厂。
         // 铁律 I1 只覆盖"单次评估 → 一台工厂"，这里补上**时间维度**：registerFactory 是覆盖写、
@@ -114,11 +120,18 @@ public final class EvaluationManager {
             return StartResult.failure(Component.translatable("message.createcmpor.evaluation.machine_missing"));
         }
 
+        RoomPorts ports = scanRoomPorts(roomLevel, room.boundaries().outerBounds());
+        if (machineBlockEntity.isRemoved()) {
+            return StartResult.failure(Component.translatable("message.createcmpor.evaluation.machine_missing"));
+        }
         BlockState originalState = machineLevel.getBlockState(machinePos.pos());
         EvaluationSession session = new EvaluationSession(
                 UUID.randomUUID(), player.getUUID(), machinePos, roomCode, originalState,
                 machineBlockEntity.saveWithFullMetadata(machineLevel.registryAccess()));
-        session.setBranchCount(parallelBranchCount(server, roomCode));
+        if (!ports.present()) {
+            return solidifyWithoutEvaluation(player, data, session, machineLevel, room, launcher);
+        }
+        session.setBranchCount(ports.branchCount());
         // 净化评估：发起人用的是净化启动棒（配置关闭时等同普通启动棒，不留痕迹）
         boolean purificationEnabled;
         try {
@@ -197,34 +210,50 @@ public final class EvaluationManager {
         return Optional.empty();
     }
 
-    /** 房间内所有并行空间输入方块配置物品数的最大值；无并行方块为 1。 */
-    private static int parallelBranchCount(MinecraftServer server, String roomCode) {
-        int[] branchCount = {1};
-        CompactMachines.room(server, roomCode).ifPresent(room -> {
-            AABB bounds = room.boundaries().outerBounds();
-            int startX = (int) Math.floor(bounds.minX);
-            int startY = (int) Math.floor(bounds.minY);
-            int startZ = (int) Math.floor(bounds.minZ);
-            int endX = (int) Math.floor(bounds.maxX - 1.0E-5);
-            int endY = (int) Math.floor(bounds.maxY - 1.0E-5);
-            int endZ = (int) Math.floor(bounds.maxZ - 1.0E-5);
-            for (int x = startX; x <= endX; x++) {
-                for (int y = startY; y <= endY; y++) {
-                    for (int z = startZ; z <= endZ; z++) {
-                        BlockPos pos = new BlockPos(x, y, z);
-                        if (room.level().getBlockState(pos).is(ModBlocks.PARALLEL_INPUT.get())
-                                && room.level().getBlockEntity(pos)
-                                instanceof com.yansunsky.createcmpor.block.ParallelInputBlockEntity parallel) {
-                            int count = parallel.configuredItemCount();
-                            if (count > branchCount[0]) {
-                                branchCount[0] = count;
-                            }
-                        }
-                    }
+    /** 与评估副本使用同一房间范围。即使接口尚未配置或未激活，也要评估。 */
+    private static RoomPorts scanRoomPorts(ServerLevel level, AABB bounds) {
+        BlockPos min = BlockPos.containing(bounds.minX, bounds.minY, bounds.minZ);
+        BlockPos max = BlockPos.containing(bounds.maxX - 1.0E-5, bounds.maxY - 1.0E-5, bounds.maxZ - 1.0E-5);
+        boolean present = false;
+        int branchCount = 1;
+        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
+            // 读取实际区块；未加载的区块不能当作空气，且端口存在性不依赖其方块实体。
+            BlockState state = level.getBlockState(pos);
+            if (state.is(ModBlocks.PARALLEL_INPUT.get())) {
+                present = true;
+                if (level.getBlockEntity(pos) instanceof ParallelInputBlockEntity parallel) {
+                    branchCount = Math.max(branchCount, parallel.configuredItemCount());
                 }
+            } else if (state.is(ModBlocks.INPUT.get()) || state.is(ModBlocks.OUTPUT.get())
+                    || state.is(ModBlocks.STRESS_INPUT.get()) || state.is(ModBlocks.STRESS_OUTPUT.get())) {
+                present = true;
             }
+        }
+        return new RoomPorts(present, branchCount);
+    }
+
+    private record RoomPorts(boolean present, int branchCount) {
+    }
+
+    private StartResult solidifyWithoutEvaluation(ServerPlayer player, EvaluationSavedData data,
+                                                  EvaluationSession session, ServerLevel machineLevel,
+                                                  RoomInstance room, ItemStack launcher) {
+        // 同一次交互内持有房间锁。成功时原机镜像随工厂存在同一区块，失败时由原回滚流程接管。
+        data.put(session);
+        try {
+            EvaluationCloneManager.installPortlessFactory(machineLevel, session, room);
+        } catch (RuntimeException exception) {
+            VirtualMachineErrors.rethrowIfPresent(exception);
+            EvaluationCriticalJournal.rethrowIfPersistenceFailure(exception);
+            FactoryIndexSavedData.get(player.server).removeFactoryPosition(session.roomCode(), session.machinePos());
+            CreateCMPOR.LOGGER.error("无法直接固化房间 {}", session.roomCode(), exception);
+            rollback(player.server, data, session, "message.createcmpor.evaluation.start_failed");
+            return StartResult.failure(Component.translatable("message.createcmpor.evaluation.start_failed"));
+        }
+        data.remove(session.id());
+        launcher.hurtAndBreak(1, machineLevel, player, item -> {
         });
-        return branchCount[0];
+        return StartResult.solidified();
     }
 
     public boolean isRoomLocked(MinecraftServer server, String roomCode) {
@@ -1049,6 +1078,11 @@ public final class EvaluationManager {
         private static StartResult success(EvaluationSession session) {
             return new StartResult(true, session,
                     Component.translatable("message.createcmpor.evaluation.started"));
+        }
+
+        private static StartResult solidified() {
+            return new StartResult(true, null,
+                    Component.translatable("message.createcmpor.factory.installed_without_evaluation"));
         }
 
         private static StartResult failure(Component message) {

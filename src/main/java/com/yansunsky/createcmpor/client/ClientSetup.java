@@ -1,5 +1,6 @@
 package com.yansunsky.createcmpor.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.yansunsky.createcmpor.CreateCMPOR;
 import com.yansunsky.createcmpor.block.FactoryBlockEntity;
 import com.yansunsky.createcmpor.block.IOExtensionBlockEntity;
@@ -8,10 +9,14 @@ import com.yansunsky.createcmpor.block.StressOutputBlockEntity;
 import com.yansunsky.createcmpor.init.ModBlockEntities;
 import com.yansunsky.createcmpor.init.ModItems;
 import com.yansunsky.createcmpor.client.preview.PreviewBakeCache;
+import com.yansunsky.createcmpor.preview.PreviewDetail;
 import com.simibubi.create.content.kinetics.base.ShaftRenderer;
 import com.simibubi.create.content.kinetics.base.SingleAxisRotatingVisual;
 import dev.engine_room.flywheel.lib.visualization.SimpleBlockEntityVisualizer;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
@@ -21,7 +26,11 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+import net.neoforged.neoforge.client.settings.KeyConflictContext;
+import org.lwjgl.glfw.GLFW;
 import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
@@ -53,6 +62,59 @@ import java.util.Map;
 @Mod(value = CreateCMPOR.MOD_ID, dist = Dist.CLIENT)
 @EventBusSubscriber(modid = CreateCMPOR.MOD_ID, value = Dist.CLIENT)
 public class ClientSetup {
+    private static KeyMapping togglePreview;
+    enum PreviewMode {
+        ADAPTIVE(null), BLUR(PreviewDetail.BLUR), LOW(PreviewDetail.LOW), MEDIUM(PreviewDetail.MEDIUM),
+        HIGH(PreviewDetail.HIGH), FULL(PreviewDetail.FULL), OFF(null);
+
+        private static final PreviewMode[] CYCLE = values();
+        final PreviewDetail detail;
+
+        PreviewMode(PreviewDetail detail) {
+            this.detail = detail;
+        }
+
+        PreviewMode next() {
+            return CYCLE[(ordinal() + 1) % CYCLE.length];
+        }
+
+        PreviewDetail itemDetail() {
+            return this == HIGH || this == FULL ? detail : PreviewDetail.LOW;
+        }
+    }
+
+    private static PreviewMode previewMode = PreviewMode.ADAPTIVE;
+
+    @SubscribeEvent
+    public static void registerKeyMappings(RegisterKeyMappingsEvent event) {
+        togglePreview = new KeyMapping("key.createcmpor.toggle_preview", KeyConflictContext.IN_GAME,
+                InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_INSERT, "key.categories.createcmpor");
+        event.register(togglePreview);
+    }
+
+    @SubscribeEvent
+    public static void onClientTick(ClientTickEvent.Post event) {
+        if (togglePreview == null) return;
+        Minecraft client = Minecraft.getInstance();
+        PreviewMode selected = previewMode;
+        while (togglePreview.consumeClick()) {
+            if (client.player != null && client.screen == null) selected = selected.next();
+        }
+        if (selected == previewMode) return;
+        previewMode = selected;
+        FactoryPreviewRenderer.stopFocusing();
+        PreviewBakeCache.cancelItemBake();
+        client.player.displayClientMessage(Component.translatable("message.createcmpor.preview_mode."
+                + previewMode.name().toLowerCase(java.util.Locale.ROOT)), true);
+    }
+
+    static boolean previewsHidden() {
+        return previewMode == PreviewMode.OFF;
+    }
+
+    static PreviewMode previewMode() {
+        return previewMode;
+    }
 
     public ClientSetup(ModContainer container) {
         StressOutputPartials.init();

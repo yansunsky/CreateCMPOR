@@ -4,6 +4,9 @@ import com.yansunsky.createcmpor.util.VirtualMachineErrors;
 
 import com.yansunsky.createcmpor.Config;
 import com.yansunsky.createcmpor.CreateCMPOR;
+import com.yansunsky.createcmpor.block.FactoryBlock;
+import com.yansunsky.createcmpor.block.FactoryBlockEntity;
+import com.yansunsky.createcmpor.init.ModBlocks;
 import com.yansunsky.createcmpor.preview.PreviewCapture;
 import com.yansunsky.createcmpor.preview.PreviewSnapshot;
 import com.yansunsky.createcmpor.stress.StressProfile;
@@ -668,9 +671,13 @@ public final class EvaluationCloneManager {
             CreateCMPOR.LOGGER.warn("[预览] 会话 {} 的评估副本维度未加载，跳过预览采集", session.id());
             return null;
         }
+        return captureRoomPreview(copyLevel, room.get());
+    }
+
+    @Nullable
+    private static PreviewSnapshot captureRoomPreview(ServerLevel level, RoomInstance room) {
         try {
-            AABB inner = room.get().boundaries().innerBounds();
-            return PreviewCapture.capture(copyLevel, inner, Config.PREVIEW_MAX_VOLUME.get());
+            return PreviewCapture.capture(level, room.boundaries().innerBounds(), Config.PREVIEW_MAX_VOLUME.get());
         } catch (Throwable error) {
             VirtualMachineErrors.rethrowIfPresent(error);
             EvaluationCriticalJournal.rethrowIfPersistenceFailure(error);
@@ -714,36 +721,40 @@ public final class EvaluationCloneManager {
         if (machineLevel == null) {
             throw new IllegalStateException("机器维度未加载：" + session.machinePos().dimension().location());
         }
-        BlockPos basePos = session.machinePos().pos();
-        // 微缩预览（0.4.0）：固化是唯一采集窗口——此后源房间已卸载、staging 已删、manifest 只剩区块 hash
-        PreviewSnapshot preview = capturePreview(server, session);
-        // I1：无论评估了几个分支，只在 machinePos 生成 **1 个**工厂方块，N 个分支结果全部装成互斥模式。
-        // 主位置是评估方块（EvaluatorBlock）的安装位置：直接替换为工厂，不再有向上堆叠与重叠方块破坏。
-        machineLevel.removeBlockEntity(basePos);
-        machineLevel.setBlockAndUpdate(basePos,
-                com.yansunsky.createcmpor.init.ModBlocks.FACTORY.get().defaultBlockState()
-                        .setValue(com.yansunsky.createcmpor.block.FactoryBlock.ENCASED, false));
-        if (!(machineLevel.getBlockEntity(basePos) instanceof com.yansunsky.createcmpor.block.FactoryBlockEntity factory)) {
-            throw new IllegalStateException("工厂方块实体未创建 @" + basePos);
-        }
-        factory.setRoomCode(session.roomCode());
-        // 模式表：模式索引 = 分支索引（branchResults 已按分支顺序累积）；trigger 取自评估侧采集的 triggerItems。
-        // 不再写 factory_count / branch_index：新工厂不属于任何组（旧档 factory_count > 1 走遗留兼容路径）。
-        factory.installModes(results);
-        // I5：N 份应力档案保守合并为**一份固定档案**（不随模式切换）；还原镜像与预览也各只写一份。
-        factory.installRestoreData(session.originalState(), session.originalBlockEntityNbt(),
-                mergeStressProfiles(results));
-        factory.installPreview(preview);
-        // 索引：只登记这一个位置（玩家进入压缩空间自动还原防复制用；多位置 API 保留给旧档的遗留组路径）
-        FactoryIndexSavedData.get(server).registerFactory(session.roomCode(),
-                List.of(GlobalPos.of(machineLevel.dimension(), basePos)));
+        // 评估路径仍从副本采集终态预览。
+        installFactory(machineLevel, session, results, capturePreview(server, session));
         session.setFactoryInstalled(true);
         session.setState(EvaluationSession.State.CLEANING);
         data.changed();
         syncCriticalState(server, data);
         notifyOwner(server, session, Component.translatable("message.createcmpor.factory.installed"));
         CreateCMPOR.LOGGER.info("评估会话 {} 已在 {} 固化 1 个工厂（{} 个互斥模式），开始清理副本",
-                session.id(), basePos, results.size());
+                session.id(), session.machinePos().pos(), results.size());
+    }
+
+    static void installPortlessFactory(ServerLevel machineLevel, EvaluationSession session, RoomInstance room) {
+        PreviewSnapshot preview = Config.ENABLE_FACTORY_PREVIEW.get() ? captureRoomPreview(room.level(), room) : null;
+        installFactory(machineLevel, session, List.of(EvaluationVerdict.noPorts()), preview);
+    }
+
+    /** 每个房间只固化一台工厂。评估结果、还原镜像和索引由两条路径共用。 */
+    private static void installFactory(ServerLevel machineLevel, EvaluationSession session,
+                                       List<EvaluationVerdict.Result> results, @Nullable PreviewSnapshot preview) {
+        BlockPos basePos = session.machinePos().pos();
+        machineLevel.removeBlockEntity(basePos);
+        machineLevel.setBlockAndUpdate(basePos,
+                ModBlocks.FACTORY.get().defaultBlockState().setValue(FactoryBlock.ENCASED, false));
+        if (!(machineLevel.getBlockEntity(basePos) instanceof FactoryBlockEntity factory)) {
+            throw new IllegalStateException("工厂方块实体未创建 @" + basePos);
+        }
+        factory.setRoomCode(session.roomCode());
+        factory.installModes(results);
+        // I5：应力档案固定，不随模式切换；还原镜像和预览也各只写一份。
+        factory.installRestoreData(session.originalState(), session.originalBlockEntityNbt(),
+                mergeStressProfiles(results));
+        factory.installPreview(preview);
+        FactoryIndexSavedData.get(machineLevel.getServer()).registerFactory(session.roomCode(),
+                List.of(session.machinePos()));
     }
 
     /**

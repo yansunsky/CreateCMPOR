@@ -10,6 +10,7 @@ import com.simibubi.create.foundation.blockEntity.IMultiBlockEntityContainer;
 import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
 import com.simibubi.create.foundation.virtualWorld.VirtualRenderWorld;
 import com.yansunsky.createcmpor.CreateCMPOR;
+import com.yansunsky.createcmpor.preview.PreviewDetail;
 import com.yansunsky.createcmpor.preview.PreviewSnapshot;
 import net.createmod.catnip.render.ShadedBlockSbbBuilder;
 import net.createmod.catnip.render.SuperByteBuffer;
@@ -64,23 +65,15 @@ public final class FactoryPreviewBaker {
     /** 大快照的顶点缓冲总四边形上限。 / Bounds retained geometry across layers. */
     private static final int MAX_EXACT_QUADS = 1_000_000;
 
-    public static PreviewBaked bake(Level sourceLevel, PreviewSnapshot snapshot) {
-        try (Job job = new Job(sourceLevel, snapshot)) {
-            while (!job.advance(Integer.MAX_VALUE, Long.MAX_VALUE)) {
-                // Synchronous path is only used for smaller previews.
-            }
-            return job.result();
-        } catch (RuntimeException error) {
-            CreateCMPOR.LOGGER.warn("[预览] 烘焙失败，本次不渲染该工厂的微缩内容", error);
-            return null;
-        }
-    }
-
     /** 单个快照拥有自己的缓冲，每帧推进，不跨帧持有全局渲染缓存。
      *  A resumable bake owns its buffers and never holds the model renderer cache between frames. */
     public static final class Job implements AutoCloseable {
-        private final PreviewSnapshot snapshot;
-        private final VirtualRenderWorld world;
+        private final Level sourceLevel;
+        private final PreviewDetail detail;
+        private final int maxQuads = MAX_EXACT_QUADS;
+        private PreviewSnapshot snapshot;
+        private PreviewDetail.Sampling sampling;
+        private VirtualRenderWorld world;
         private final BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
         private final BakedModel missingModel = Minecraft.getInstance().getModelManager().getMissingModel();
         private final RandomSource random = RandomSource.create();
@@ -99,15 +92,11 @@ public final class FactoryPreviewBaker {
         private boolean finished;
         private PreviewBaked result;
 
-        public Job(Level sourceLevel, PreviewSnapshot snapshot) {
+        public Job(Level sourceLevel, PreviewSnapshot snapshot, PreviewDetail detail) {
+            this.sourceLevel = sourceLevel;
+            this.detail = detail;
             this.snapshot = snapshot;
-            int worldHeight = Math.ceilDiv(snapshot.height(), 16) * 16;
-            this.world = new NonVisualVirtualWorld(sourceLevel, 0, worldHeight, BlockPos.ZERO, () -> {
-            });
-        }
-
-        public PreviewSnapshot snapshot() {
-            return snapshot;
+            if (snapshot.volume() > detail.volumeLimit()) sampling = detail.prepare(snapshot);
         }
 
         public PreviewBaked result() {
@@ -115,19 +104,27 @@ public final class FactoryPreviewBaker {
         }
 
         public boolean advance() {
-            return advance(CELLS_PER_SLICE, SLICE_NS);
-        }
-
-        private boolean advance(int limit, long budget) {
             if (finished) return true;
-            slices++;
+            if (sampling != null) {
+                // Sampling touches no models and can cheaply cover more source cells than one geometry slice.
+                if (sampling.advance(8192)) {
+                    snapshot = sampling.result();
+                    sampling = null;
+                }
+                return false;
+            }
             long started = System.nanoTime();
+            if (world == null) {
+                int height = Math.ceilDiv(snapshot.height(), 16) * 16;
+                world = new NonVisualVirtualWorld(sourceLevel, 0, height, BlockPos.ZERO, () -> {});
+            }
+            slices++;
             int available = snapshot.storedCellCount() - cursor;
-            int count = Math.min(limit, available);
+            int count = Math.min(CELLS_PER_SLICE, available);
             if (!worldReady) {
                 for (int i = 0; i < count; i++) {
                     installCell(cursor++);
-                    if ((i & 31) == 31 && System.nanoTime() - started >= budget) break;
+                    if ((i & 31) == 31 && System.nanoTime() - started >= SLICE_NS) break;
                 }
                 if (cursor == snapshot.storedCellCount()) {
                     worldReady = true;
@@ -140,7 +137,7 @@ public final class FactoryPreviewBaker {
                 try {
                     for (int i = 0; i < count; i++) {
                         bakeCell(cursor++);
-                        if ((i & 31) == 31 && System.nanoTime() - started >= budget) break;
+                        if ((i & 31) == 31 && System.nanoTime() - started >= SLICE_NS) break;
                     }
                 } finally {
                     ModelBlockRenderer.clearCache();
@@ -155,7 +152,7 @@ public final class FactoryPreviewBaker {
                 builder.close();
                 builders[slot] = null;
                 if (buffer != null && !buffer.isEmpty()) layers.put(renderTypes.get(slot), buffer);
-                if (budget != Long.MAX_VALUE) return false;
+                return false;
             }
             finish();
             finished = true;
@@ -238,10 +235,10 @@ public final class FactoryPreviewBaker {
             var dynamicCells = buildDynamicCells(snapshot);
             PreviewEntityScene entityScene = snapshot.entities().isEmpty() ? PreviewEntityScene.EMPTY
                     : PreviewEntityScene.build(world, snapshot.entities(), speedScale(snapshot));
-            if (snapshot.isExact() || skipped > 0 || proxies > 0 || layers.isEmpty()) {
+            if (detail == PreviewDetail.FULL || skipped > 0 || layers.isEmpty()) {
                 CreateCMPOR.LOGGER.info("[预览] 烘焙完成：{}网格 {}x{}x{}，图层 {} 个，代理 BE {} 个，跳过 {} 格"
                                 + "（非空气 {} 格，{} 个四边形，{} 批）",
-                        snapshot.isExact() ? "全精度 " : "", snapshot.width(), snapshot.height(), snapshot.depth(),
+                        detail.name() + " ", snapshot.width(), snapshot.height(), snapshot.depth(),
                         layers.size(), proxies, skipped, snapshot.nonAirCount(), quads, slices);
             }
             if (!layers.isEmpty() || !dynamicCells.isEmpty() || !entityScene.isEmpty()) {
@@ -274,8 +271,8 @@ public final class FactoryPreviewBaker {
         }
 
         private void countQuad() {
-            if (++job.quads > MAX_EXACT_QUADS && job.snapshot.isExact()) {
-                throw new IllegalStateException("exact preview quad budget exceeded");
+            if (++job.quads > job.maxQuads) {
+                throw new IllegalStateException("preview quad budget exceeded");
             }
         }
 

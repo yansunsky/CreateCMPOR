@@ -148,6 +148,11 @@ public final class EvaluationVerdict {
                 "RATE：稳定速率拟合", triggerItems);
     }
 
+    static Result noPorts() {
+        return new Result(VERDICT_RATE, null, Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), Map.of(), 0, 0, null, null, StressProfile.EMPTY, 0, 0, "无输入输出方块", List.of());
+    }
+
     static Result reject(String reason, String detail) {
         return reject(reason, detail, List.of());
     }

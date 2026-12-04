@@ -16,6 +16,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
+import java.lang.ref.WeakReference;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -65,7 +66,8 @@ public final class ClientPreviewSync {
          * 用 0 做哨兵并显式判 0 即可，代价是"第 0 tick 请求过"这种不可能的情形。
          */
         private long lastRequestTick;
-        private boolean inFlight;
+        private int pendingId;
+        private WeakReference<FactoryBlockEntity> requester;
         private int bytes;
     }
 
@@ -119,33 +121,31 @@ public final class ClientPreviewSync {
             int rev = be.previewRev();
             if (!be.previewHasContent()) {
                 bailOnce("服务端在轻量 tag 里说这个工厂没有快照（has_preview=false）");
-                Entry absent = CACHE.computeIfAbsent(key, k -> new Entry());
-                absent.absent = true;
-                absent.rev = rev;
-                evictIfNeeded();
-                return;   // 服务端确认没有快照 → 永不请求（最省的早退）
+                return;   // Placement can expose a blank BE before the item's preview metadata arrives.
             }
             Entry entry = CACHE.get(key);
             if (entry != null && entry.rev == rev) {
-                if (entry.absent) {
+                if (entry.absent && entry.requester != null && entry.requester.get() == be) {
                     return;
                 }
-                hits++;
-                if (entry.snapshot != null && be.getPreviewSnapshot() != entry.snapshot) {
-                    // 缓存命中：零请求，直接把快照装回 BE（渲染层随即重烘）
+                if (entry.snapshot != null && !entry.absent) {
+                    hits++;
                     be.installClientPreview(entry.snapshot, rev);
+                    return;
                 }
-                return;
             }
             misses++;
 
             long now = AnimationTickHolder.getTicks();
-            if (entry == null) {
+            if (entry == null || entry.rev != rev || entry.requester == null || entry.requester.get() != be) {
+                if (entry != null) cachedBytes -= entry.bytes;
                 entry = new Entry();
+                entry.rev = rev;
+                entry.requester = new WeakReference<>(be);
                 CACHE.put(key, entry);
                 evictIfNeeded();
             }
-            if (entry.inFlight) {
+            if (entry.pendingId != 0 && now - entry.lastRequestTick < 100) {
                 return;
             }
             if (entry.attempts >= Config.PREVIEW_REQUEST_MAX_ATTEMPTS.get()) {
@@ -173,7 +173,7 @@ public final class ClientPreviewSync {
                                 + " 格，超出请求半径 " + Config.PREVIEW_REQUEST_RADIUS.get() + " 格");
                 return;   // 比渲染 LOD 小的请求半径：天然滞回，避免边缘反复请求
             }
-            entry.inFlight = true;
+            entry.pendingId = nextRequestId();
             entry.attempts++;
             entry.lastRequestTick = now;
             requests++;
@@ -182,7 +182,7 @@ public final class ClientPreviewSync {
             CreateCMPOR.LOGGER.info("[预览同步] 客户端发出请求：{} knownRev={}（第 {} 次尝试）",
                     be.getBlockPos(), rev, entry.attempts);
             PacketDistributor.sendToServer(new RequestPreviewPayload(be.getBlockPos(),
-                    be.getPreviewSnapshot() == null ? -1 : rev, nextRequestId()));
+                    be.getPreviewSnapshot() == null ? -1 : rev, entry.pendingId));
         } catch (Throwable error) {
             CreateCMPOR.LOGGER.debug("[预览同步] 请求判定失败", error);
         }
@@ -196,8 +196,13 @@ public final class ClientPreviewSync {
                 return;
             }
             Key key = new Key(level.dimension(), payload.pos());
-            Entry entry = CACHE.computeIfAbsent(key, k -> new Entry());
-            entry.inFlight = false;
+            Entry entry = CACHE.get(key);
+            if (entry == null || entry.pendingId != payload.requestId()) return;
+            entry.pendingId = 0;
+            if (!(level.getBlockEntity(payload.pos()) instanceof FactoryBlockEntity be)
+                    || entry.requester.get() != be || be.previewRev() != entry.rev || !be.previewHasContent()) return;
+            // A placement update may cross a response from the previous factory at this position.
+            if (payload.rev() != entry.rev && payload.status() == PreviewResponsePayload.STATUS_OK) return;
             switch (payload.status()) {
                 case PreviewResponsePayload.STATUS_OK -> {
                     PreviewSnapshot snapshot = payload.preview().map(PreviewSnapshot::load).orElse(null);
@@ -213,9 +218,7 @@ public final class ClientPreviewSync {
                     entry.rev = payload.rev();
                     entry.absent = false;
                     entry.attempts = 0;
-                    if (level.getBlockEntity(payload.pos()) instanceof FactoryBlockEntity be) {
-                        be.installClientPreview(snapshot, payload.rev());
-                    }
+                    be.installClientPreview(snapshot, payload.rev());
                     if (!firstArrivalLogged) {
                         firstArrivalLogged = true;
                         CreateCMPOR.LOGGER.info("[预览同步] 首个按需快照已到达：{} rev={} {} KB"
@@ -225,12 +228,7 @@ public final class ClientPreviewSync {
                     evictIfNeeded();
                 }
                 // 终止性：本 rev 内不再重试
-                case PreviewResponsePayload.STATUS_EMPTY,
-                     PreviewResponsePayload.STATUS_TOO_BIG,
-                     PreviewResponsePayload.STATUS_TOO_FAR -> {
-                    entry.absent = true;
-                    entry.rev = payload.rev();
-                }
+                case PreviewResponsePayload.STATUS_TOO_BIG -> entry.absent = payload.rev() == entry.rev;
                 // NOT_LOADED / RATE_LIMITED：保持非终止，等下一次渲染回调按退避重试
                 default -> {
                 }

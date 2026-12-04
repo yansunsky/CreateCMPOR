@@ -934,6 +934,19 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
         }
     }
 
+    /** Publish the restored preview metadata after BlockItem has applied its NBT. */
+    void syncPlacedPreview() {
+        if (!previewHasContent) return;
+        // A different factory at this position must not reuse the old position/revision cache entry.
+        var random = java.util.concurrent.ThreadLocalRandom.current();
+        int previousRev = previewRev;
+        do {
+            previewRev = random.nextInt(1, Integer.MAX_VALUE);
+        } while (previewRev == previousRev);
+        setChanged();
+        sendData();
+    }
+
     /** 是否有可渲染的微缩预览。 */
     public boolean hasPreview() {
         return previewSnapshot != null && previewSnapshot.nonAirCount() > 0;
@@ -2447,9 +2460,9 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
         if (shouldWritePreview(clientPacket)) {
             tag.put("preview", clientPacket ? previewPayloadTag() : previewSnapshot.save());
         }
+        // Persist the revision as well as advertising it, so a reload keeps the same cache identity.
+        if (previewHasContent || clientPacket) tag.putInt("preview_rev", previewRev);
         if (clientPacket) {
-            // 轻量元数据：永远写（约 6 字节），客户端靠它判断"本地缓存是否过期"。
-            tag.putInt("preview_rev", previewRev);
             tag.putBoolean("has_preview", previewHasContent);
             // 两个一次性标记都只影响这一个客户端包
             carryPreviewOnce = false;

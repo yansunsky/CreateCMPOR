@@ -22,6 +22,50 @@ public final class PreviewCaptureGameTests {
     }
 
     @GameTest(template = TEMPLATE, batch = BATCH)
+    public static void placed_factory_keeps_exact_preview_and_publishes_new_revision(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var local = new BlockPos(2, 2, 2);
+        var pos = helper.absolutePos(local);
+        var block = com.yansunsky.createcmpor.init.ModBlocks.FACTORY.get();
+        var state = block.defaultBlockState().setValue(com.yansunsky.createcmpor.block.FactoryBlock.ENCASED, false);
+        helper.setBlock(local, state);
+        com.yansunsky.createcmpor.block.FactoryBlockEntity original = helper.getBlockEntity(local);
+        var snapshot = PreviewSnapshot.exact(255, 255, 255, BlockPos.ZERO,
+                java.util.List.of(Blocks.AIR.defaultBlockState(), Blocks.COPPER_BLOCK.defaultBlockState(),
+                        Blocks.LAPIS_BLOCK.defaultBlockState()),
+                new int[]{0, 255 * 255 * 255 - 1}, new short[]{1, 2}, null,
+                null, null, 0, null);
+        original.installPreview(snapshot);
+        int originalRev = original.previewRev();
+        var player = helper.makeMockPlayer(net.minecraft.world.level.GameType.SURVIVAL);
+        level.removeBlock(pos, false);
+        block.playerDestroy(level, player, pos, state, original, net.minecraft.world.item.ItemStack.EMPTY);
+        var drops = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, new AABB(pos).inflate(1),
+                entity -> entity.getItem().is(block.asItem()));
+        helper.assertValueEqual(drops.size(), 1, "factory drop count");
+        var drop = drops.getFirst();
+        var stack = drop.getItem().copy();
+        drop.discard();
+        var data = stack.get(net.minecraft.core.component.DataComponents.BLOCK_ENTITY_DATA);
+        helper.assertTrue(data != null && data.copyTag().getCompound("preview").equals(snapshot.save()),
+                "drop must retain the exact snapshot");
+        var context = new net.minecraft.world.item.context.DirectionalPlaceContext(level, pos,
+                net.minecraft.core.Direction.NORTH, stack, net.minecraft.core.Direction.UP);
+        helper.assertTrue(((net.minecraft.world.item.BlockItem) stack.getItem()).place(context).consumesAction(),
+                "factory item must place successfully");
+        com.yansunsky.createcmpor.block.FactoryBlockEntity placed = helper.getBlockEntity(local);
+        helper.assertTrue(placed != original && placed.hasPreview(), "the new block entity must load the preview");
+        helper.assertTrue(placed.getPreviewSnapshot().save().equals(snapshot.save()), "placement changed the snapshot");
+        var synced = placed.getUpdateTag(level.registryAccess());
+        helper.assertTrue(synced.getBoolean("has_preview") && synced.getInt("preview_rev") == placed.previewRev()
+                && placed.previewRev() != originalRev && placed.previewRev() != 0,
+                "placement must advertise a new cache identity");
+        helper.assertTrue(!synced.contains("preview"), "ordinary ON_DEMAND update must not embed the exact snapshot");
+        helper.assertTrue(placed.previewPayloadTag().equals(snapshot.save()), "on-demand payload must retain both corners");
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = BATCH)
     public static void small_rooms_keep_full_resolution_and_snapshot_format(GameTestHelper helper) {
         ServerLevel level = helper.getLevel();
         for (int size : new int[]{7, 15, 31, 45, 63}) {
@@ -62,6 +106,74 @@ public final class PreviewCaptureGameTests {
         assertBlock(helper, snapshot, 0, 64, 0, Blocks.REDSTONE_BLOCK);
         assertRoundTrip(helper, snapshot);
         helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = BATCH)
+    public static void display_tiers_keep_boundary_snapshots_and_compress_above_cap(GameTestHelper helper) {
+        PreviewDetail[] tiers = {PreviewDetail.BLUR, PreviewDetail.LOW, PreviewDetail.MEDIUM, PreviewDetail.HIGH};
+        int[] edges = {8, 16, 32, 45};
+        for (int i = 0; i < edges.length; i++) {
+            int edge = edges[i];
+            PreviewDetail tier = tiers[i];
+            int cap = edge * edge * edge;
+            helper.assertValueEqual(tier.volumeLimit(), cap, tier + " volume cap");
+            var atLimit = sparseCorners(edge, edge, edge);
+            helper.assertTrue(sample(atLimit, tier) == atLimit, tier + " compressed at the limit");
+            var above = sparseCorners(edge + 1, edge + 1, edge + 1);
+            var sampled = sample(above, tier);
+            helper.assertValueEqual(sampled.volume(), cap, tier + " uses the available resolution above the limit");
+            helper.assertTrue(!sampled.hasSpeeds() && above.hasSpeeds(), tier + " sampling must be static");
+            assertBlock(helper, sampled, edge - 1, edge - 1, edge - 1, Blocks.LAPIS_BLOCK);
+        }
+        var thin = sparseCorners(120, 4, 4);
+        helper.assertTrue(sample(thin, PreviewDetail.LOW) == thin, "120x4x4 fits within 16 cubed");
+        helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = BATCH)
+    public static void display_sampling_preserves_shape_corners_and_source(GameTestHelper helper) {
+        var source = sparseCorners(172, 108, 166);
+        var saved = source.save();
+        int previousVolume = 0;
+        for (var tier : PreviewDetail.values()) {
+            var sampling = tier.prepare(source);
+            boolean firstSliceDone = sampling.advance(1);
+            helper.assertTrue(firstSliceDone == (tier == PreviewDetail.FULL), tier + " did not honor the sampling slice");
+            helper.assertTrue(sampling.advance(1), tier + " did not finish its last cell");
+            var result = sampling.result();
+            helper.assertTrue(result.volume() > previousVolume && result.volume() <= tier.volumeLimit(),
+                    tier + " must increase resolution without exceeding its volume cap");
+            previousVolume = result.volume();
+            double minScale = Math.max(result.width() / (double) source.width(),
+                    Math.max(result.height() / (double) source.height(), result.depth() / (double) source.depth()));
+            double maxScale = Math.min((result.width() + 1.0) / source.width(),
+                    Math.min((result.height() + 1.0) / source.height(), (result.depth() + 1.0) / source.depth()));
+            helper.assertTrue(minScale < maxScale, tier + " used different scale factors along the axes");
+            helper.assertValueEqual(result.nonAirCount(), 2, tier + " sparse corners lost");
+            assertBlock(helper, result, 0, 0, 0, Blocks.COPPER_BLOCK);
+            assertBlock(helper, result, result.width() - 1, result.height() - 1, result.depth() - 1, Blocks.LAPIS_BLOCK);
+            if (tier == PreviewDetail.FULL) helper.assertTrue(result == source, "full detail must reuse the source");
+        }
+        var flat = sample(sparseCorners(255, 255, 1), PreviewDetail.BLUR);
+        helper.assertTrue(flat.depth() == 1 && flat.volume() <= 512, "thin axis clamp exceeded the cap");
+        helper.assertTrue(saved.equals(source.save()), "display sampling modified the saved source");
+        helper.succeed();
+    }
+
+    private static PreviewSnapshot sample(PreviewSnapshot source, PreviewDetail tier) {
+        var sampling = tier.prepare(source);
+        while (!sampling.advance(4096)) {
+            // Completed synchronously only in this test.
+        }
+        return sampling.result();
+    }
+
+    private static PreviewSnapshot sparseCorners(int width, int height, int depth) {
+        var palette = java.util.List.of(Blocks.AIR.defaultBlockState(), Blocks.COPPER_BLOCK.defaultBlockState(),
+                Blocks.LAPIS_BLOCK.defaultBlockState());
+        return PreviewSnapshot.exact(width, height, depth, new BlockPos(0, 2, 0), palette,
+                new int[]{0, width * height * depth - 1}, new short[]{1, 2}, null,
+                new int[]{0}, new float[]{32}, 8, null);
     }
 
     @GameTest(template = TEMPLATE, batch = BATCH, timeoutTicks = 100)

@@ -4,9 +4,17 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.22**
+> Current version: **0.5.25**
 
-## Recent changes (0.5.22)
+## Recent changes (0.5.25)
+
+- Added five selectable preview detail tiers with a rebindable Insert cycle, and fixed factory previews disappearing after a factory is broken and placed again.
+
+## 0.5.23
+
+- Either launcher can now solidify rooms without item, fluid, FE, or stress ports immediately. The original room stays intact and can still be restored with a launcher.
+
+## 0.5.22
 
 - Localized the creative tab title. It now reads `Create: Compression Factory` in English.
 - Used the Create gearbox texture for the square recess around the default factory’s bottom shaft.
@@ -72,7 +80,7 @@ Every block ships with a **Ponder tutorial** (English & 简体中文); the facto
 ## How It Works
 
 1. Build a production line inside a compact room. Place **Stress Input/Output blocks** (to measure stress during evaluation) and **Input/Output blocks** (as item/fluid ports).
-2. Right-click the CompactMachines room machine with the **Launcher Stick** → the room freezes and its contents are cloned into an `eval_world` replica.
+2. Right-click the CompactMachines room machine with the **Launcher Stick**. If the room has no input or output blocks, the factory is installed immediately and you can skip to step 6. If the room has any ports, it freezes and is cloned into an `eval_world` replica.
 3. During evaluation, IO blocks activate automatically and real throughput is recorded:
    - Warmup (not counted) → baseline scan (S1) → sampling → final scan (S2), protected by an **S0 three-scan audit** against cheating.
 4. The output pattern is decided as **RATE** (stable continuous flow) or **REPLAY** (recorded pulse playback).

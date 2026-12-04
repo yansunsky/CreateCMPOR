@@ -16,6 +16,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -422,6 +423,15 @@ public class FactoryBlock extends KineticBlock implements EntityBlock {
         return defaultBlockState()
                 .setValue(ENCASED, false)
                 .setValue(SHAFT_DOWN, true);
+    }
+
+    @Override
+    public void setPlacedBy(Level level, BlockPos pos, BlockState state, @Nullable LivingEntity placer, ItemStack stack) {
+        super.setPlacedBy(level, pos, state, placer, stack);
+        // BlockItem loads the dropped factory's data before this callback.
+        if (!level.isClientSide && level.getBlockEntity(pos) instanceof FactoryBlockEntity factory) {
+            factory.syncPlacedPreview();
+        }
     }
 
     @Nullable

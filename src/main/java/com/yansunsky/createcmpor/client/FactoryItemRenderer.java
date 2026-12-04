@@ -122,7 +122,7 @@ public final class FactoryItemRenderer extends BlockEntityWithoutLevelRenderer {
             }
             // ① 微缩预览先画，② 机壳后画——与世界里的绘制顺序一致（不透明/实体 pass 先、半透明覆盖后），
             //    这样"隔着一层玻璃看内容"的合成关系与方块侧相同。
-            if (Config.ENABLE_FACTORY_ITEM_PREVIEW.get()) {
+            if (!ClientSetup.previewsHidden() && Config.ENABLE_FACTORY_ITEM_PREVIEW.get()) {
                 PreviewBaked baked = resolvePreview(stack);
                 if (baked != null) {
                     PreviewRender.render(ms, buffers, packedLight, baked);
@@ -139,9 +139,8 @@ public final class FactoryItemRenderer extends BlockEntityWithoutLevelRenderer {
     /**
      * 解析本 stack 的微缩预览（缓存 → 必要时烘焙）。任何一步不满足都返回 {@code null} = 只有机壳。
      *
-     * <p>缓存与限流都在 {@link PreviewBakeCache#resolveItem} 里：按 {@code CustomData} <b>身份</b>走
-     * 身份表快路径，未命中才解析快照 → 内容指纹 → 物品侧 LRU(32)。每个客户端 tick 最多新烘一份，
-     * 未中签的这一帧先不画预览（下一 tick 补），避免"一开物品栏几十个工厂同时烘"的帧尖峰。
+     * <p>缓存与限流都在 {@link PreviewBakeCache#resolveItem}：组件身份 → 内容指纹与精度缓存。
+     * 未完成烘焙时继续显示已有的低精度预览或机壳。
      */
     private static PreviewBaked resolvePreview(ItemStack stack) {
         CustomData data = stack.get(DataComponents.BLOCK_ENTITY_DATA);
@@ -153,7 +152,7 @@ public final class FactoryItemRenderer extends BlockEntityWithoutLevelRenderer {
             return null; // 主菜单等：VirtualRenderWorld 构造必 NPE，连快照都不必解析
         }
         PreviewBakeCache.ensureLevel(level); // 退出/切换世界（含切维度）后整体作废旧产物
-        return PreviewBakeCache.resolveItem(data, level);
+        return PreviewBakeCache.resolveItem(data, level, ClientSetup.previewMode().itemDetail());
     }
 
     /**
