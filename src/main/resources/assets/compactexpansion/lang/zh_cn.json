@@ -1,0 +1,8 @@
+{
+  "machine.compactexpansion.single": "压缩空间机器 - 微型（内部 7x7x7）",
+  "machine.compactexpansion.double": "压缩空间机器 - 小型（内部 15x15x15）",
+  "machine.compactexpansion.triple": "压缩空间机器 - 标准型（内部 31x31x31）",
+  "machine.compactexpansion.quadruple": "压缩空间机器 - 大型（内部 63x63x63）",
+  "machine.compactexpansion.quintuple": "压缩空间机器 - 巨型（内部 127x127x127）",
+  "machine.compactexpansion.sextuple": "压缩空间机器 - 极限型（内部 255x255x255）"
+}
