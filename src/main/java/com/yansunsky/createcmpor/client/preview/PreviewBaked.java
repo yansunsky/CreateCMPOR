@@ -81,12 +81,11 @@ public record PreviewBaked(PreviewSnapshot snapshot, long contentHash, Map<Rende
         for (BlockState state : snapshot.palette()) {
             hash = mix(hash, Block.getId(state));
         }
-        int volume = snapshot.volume();
-        for (int i = 0; i < volume; i++) {
-            hash = mix(hash, snapshot.indexAt(i));
-        }
-        for (int i = 0; i < volume; i++) {
-            hash = mix(hash, snapshot.groupAt(i));
+        hash = mix(hash, snapshot.isExact() ? 1 : 0);
+        for (int i = 0; i < snapshot.storedCellCount(); i++) {
+            if (snapshot.isExact()) hash = mix(hash, snapshot.storedCellIndex(i));
+            hash = mix(hash, snapshot.storedPaletteIndex(i));
+            hash = mix(hash, snapshot.storedGroup(i));
         }
         hash = mix(hash, Float.floatToIntBits(snapshot.animationSeconds()));
         for (int i = 0; i < snapshot.movingCount(); i++) {

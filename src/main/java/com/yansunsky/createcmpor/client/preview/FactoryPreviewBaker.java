@@ -1,6 +1,10 @@
 package com.yansunsky.createcmpor.client.preview;
 
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntityVisual;
 import com.simibubi.create.foundation.blockEntity.IMultiBlockEntityContainer;
 import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
@@ -13,6 +17,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
+import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
@@ -52,169 +57,245 @@ public final class FactoryPreviewBaker {
     private FactoryPreviewBaker() {
     }
 
-    /**
-     * 把快照烘成逐 RenderType 的顶点缓冲。
-     *
-     * <p>任何异常都吞掉并返回 {@code null}——渲染失败绝不能让游戏崩溃（BER 里的异常会直接崩客户端）。
-     */
+    /** 每次最多处理的已存格数。 / Bounds work in one render-frame slice. */
+    private static final int CELLS_PER_SLICE = 1024;
+    /** 渲染线程的软预算；单个方块模型和缓冲收尾不可中断。 / Soft budget, excluding indivisible operations. */
+    private static final long SLICE_NS = 2_500_000L;
+    /** 大快照的顶点缓冲总四边形上限。 / Bounds retained geometry across layers. */
+    private static final int MAX_EXACT_QUADS = 1_000_000;
+
     public static PreviewBaked bake(Level sourceLevel, PreviewSnapshot snapshot) {
-        BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
-        BakedModel missingModel = Minecraft.getInstance().getModelManager().getMissingModel();
-        ModelBlockRenderer modelRenderer = dispatcher.getModelRenderer();
-        RandomSource random = RandomSource.create();
-        PoseStack pose = new PoseStack();
-        Map<RenderType, SuperByteBuffer> layers = new LinkedHashMap<>();
-        try {
-            VirtualRenderWorld world = new NonVisualVirtualWorld(sourceLevel, 0, 16, BlockPos.ZERO, () -> {
-            });
-
-            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-            int skipped = 0;
-            int proxies = 0;
-            for (int y = 0; y < snapshot.height(); y++) {
-                for (int z = 0; z < snapshot.depth(); z++) {
-                    for (int x = 0; x < snapshot.width(); x++) {
-                        BlockState state = snapshot.stateAt(snapshot.cellIndex(x, y, z));
-                        if (state == null) {
-                            continue;
-                        }
-                        pos.set(x, y, z);
-                        world.setBlock(pos, state, 2);
-                        // 造代理方块实体。**注意：连通纹理（CTM）不需要它**——已用源码证否：
-                        // `CTModel.gatherModelData` 是直接查世界邻居算数据的，且 `getQuads` 在拿不到 CT 数据时
-                        // 会回落成普通四边形（不会变黑）。保留代理 BE 的真实理由是另一些模型确实读 BE：
-                        // 例如 `CopycatModel` / `FluidTankModel` 的 gatherModelData 会经 world.getBlockEntity 取数据。
-                        // 失败只记 debug，绝不冒泡。
-                        if (state.hasBlockEntity() && state.getBlock() instanceof EntityBlock entityBlock) {
-                            try {
-                                BlockEntity proxy = entityBlock.newBlockEntity(pos, state);
-                                if (proxy != null) {
-                                    proxy.setLevel(world);
-                                    proxy.setBlockState(state);
-                                    world.setBlockEntity(proxy);
-                                    // 连通组 → 伪控制器坐标：Create 的 ConnectivityHandler.isConnected 实现是
-                                    // `one.getController().equals(two.getController())`，装上同一个伪坐标即判为连通，
-                                    // 连通纹理（CTM）才能算对。伪坐标只参与 equals 比较，不是真实位置。
-                                    int group = snapshot.groupAt(snapshot.cellIndex(x, y, z));
-                                    if (group > 0 && proxy instanceof IMultiBlockEntityContainer container) {
-                                        // 必须先 markVirtual()！ItemVaultBlockEntity / FluidTankBlockEntity 的 setController
-                                        // 字节码首三条是 `if (level.isClientSide && !isVirtual()) return;`
-                                        // —— 不标虚拟模式的话，客户端注入是**静默 no-op**（这正是上一版仍然黑的直接原因）。
-                                        // Create 自己的 SchematicHandler#fixControllerBlockEntities 也是同款用法。
-                                        if (proxy instanceof SmartBlockEntity smart) {
-                                            smart.markVirtual();
-                                        }
-                                        container.setController(PreviewSnapshot.syntheticController(group));
-                                    }
-                                    proxies++;
-                                }
-                            } catch (Throwable error) {
-                                CreateCMPOR.LOGGER.debug("[预览] 代理方块实体创建失败：{}", state, error);
-                            }
-                        }
-                    }
-                }
+        try (Job job = new Job(sourceLevel, snapshot)) {
+            while (!job.advance(Integer.MAX_VALUE, Long.MAX_VALUE)) {
+                // Synchronous path is only used for smaller previews.
             }
-
-            ShadedBlockSbbBuilder builder = ShadedBlockSbbBuilder.create();
-            ModelBlockRenderer.enableCaching();
-            try {
-                for (RenderType layer : RenderType.chunkBufferLayers()) {
-                    builder.begin();
-                    boolean wrote = false;
-                    for (int y = 0; y < snapshot.height(); y++) {
-                        for (int z = 0; z < snapshot.depth(); z++) {
-                            for (int x = 0; x < snapshot.width(); x++) {
-                                BlockState state = snapshot.stateAt(snapshot.cellIndex(x, y, z));
-                                if (state == null) {
-                                    continue;
-                                }
-                                // 动态格**只有"整块旋转"类**才从静态层剔除：静态副本会与每帧旋转的副本叠加
-                                // （小齿轮是 4 根十字条，叠加不同角度会变成 8 齿）。
-                                // **补件类（replacesStatic == false）必须留在静态层**——它的方块模型就是静止外壳
-                                // （轴承底壳、装箱轴外壳、马达外壳…），动态 pass 只额外补一个零件。
-                                //
-                                // ⚠️ 0.4.12 修复：这里原先只判 isDynamic(...)，漏了 replacesStatic，
-                                // 于是所有"在转的补件机型"外壳被踢出静态层、而回退又因 bakedStatically==true 拒绝补画
-                                // ⇒ 整格只剩一个零件（用户实机现象："底部的轴承不渲染了"）。
-                                PreviewDynamicParts.Rotation rotation = PreviewDynamicParts.resolve(state);
-                                boolean dynamic = rotation != null
-                                        && snapshot.isMoving(snapshot.cellIndex(x, y, z));
-                                if (dynamic && rotation.replacesStatic()) {
-                                    continue;
-                                }
-                                pos.set(x, y, z);
-                                BakedModel model = dispatcher.getBlockModel(state);
-                                // 只跳过"没有模型"的方块（缺失模型是紫黑格子，画出来只会更糟）。
-                                // 刻意不再按 RenderShape 过滤：Create 的粉碎轮/飞轮/曲柄/涡轮等把 getRenderShape 覆写成
-                                // ENTITYBLOCK_ANIMATED，只为把渲染让给 Flywheel visual——它们的方块模型其实是完整几何
-                                // （如粉碎轮的 block.json 直接指向 crushing_wheel.obj），所以照画即可复原外观。
-                                if (model == missingModel) {
-                                    skipped++;
-                                    continue;
-                                }
-                                ModelData modelData = model.getModelData(world, pos, state, world.getModelData(pos));
-                                if (model instanceof com.simibubi.create.foundation.block.connected.CTModel
-                                        && snapshot.groupAt(snapshot.cellIndex(x, y, z)) == 0) {
-                                    // CTM 且**没有连通信息**（单方块、或降采样快照没有组表）：走 CTModel 源码里的回落分支
-                                    // `if (!extraData.has(CT_PROPERTY)) return quads;`，用原始四边形保证不出现黑块。
-                                    // 有连通信息的（多方块机器）保留真实 CT 数据 → 连接纹理正确显示。
-                                    modelData = ModelData.EMPTY;
-                                }
-                                long seed = state.getSeed(pos);
-                                random.setSeed(seed);
-                                if (!model.getRenderTypes(state, random, modelData).contains(layer)) {
-                                    continue;
-                                }
-                                pose.pushPose();
-                                pose.translate(x, y, z);
-                                modelRenderer.tesselateBlock(world, model, state, pos, pose, builder, true,
-                                        random, seed, OverlayTexture.NO_OVERLAY, modelData, layer);
-                                pose.popPose();
-                                wrote = true;
-                            }
-                        }
-                    }
-                    SuperByteBuffer buffer = builder.end();
-                    if (wrote && buffer != null && !buffer.isEmpty()) {
-                        layers.put(layer, buffer);
-                    }
-                }
-            } finally {
-                ModelBlockRenderer.clearCache();
-            }
-            if (skipped > 0 || proxies > 0 || layers.isEmpty()) {
-                CreateCMPOR.LOGGER.info("[预览] 烘焙完成：网格 {}x{}x{}，图层 {} 个，代理 BE {} 个，跳过 {} 格（非空气 {} 格）",
-                        snapshot.width(), snapshot.height(), snapshot.depth(), layers.size(), proxies, skipped,
-                        snapshot.nonAirCount());
-                // 内容清单：定位"某块渲染异常"时，先看这里有哪些方块（排查渲染问题的最直接证据）
-                CreateCMPOR.LOGGER.info("[预览] 内容 = {}", String.join(" | ",
-                        com.yansunsky.createcmpor.preview.PreviewCapture.describePalette(snapshot, 16)));
-            }
-            List<PreviewDynamicCell> dynamicCells = buildDynamicCells(snapshot);
-            if (!dynamicCells.isEmpty()) {
-                long whole = dynamicCells.stream().filter(cell -> !cell.bakedStatically()).count();
-                CreateCMPOR.LOGGER.info(
-                        "[预览] 动态 pass：{} 个可动格（整块旋转 {} 个已从静态层剔除 / 补件 {} 个外壳留在静态层；"
-                                + "动画周期 {} 秒，整表缩放 ×{}），白名单 = {}",
-                        dynamicCells.size(), whole, dynamicCells.size() - whole, snapshot.animationSeconds(),
-                        String.format("%.4f", speedScale(snapshot)), PreviewDynamicParts.whitelistSummary());
-            }
-            // v4：在同一个微缩虚拟世界里重建实体。重建在烘焙期做一次（渲染期零分配、零解析），
-            // 失败按类型锁存、绝不冒泡——实体是纯装饰，丢几只不影响方块内容。
-            PreviewEntityScene entityScene = PreviewEntityScene.EMPTY;
-            if (!snapshot.entities().isEmpty()) {
-                entityScene = PreviewEntityScene.build(world, snapshot.entities(), speedScale(snapshot));
-                CreateCMPOR.LOGGER.info("[预览] 实体重建：{}/{} 只（失败类型 {} 个，锁存后不再重试）",
-                        entityScene.size(), snapshot.entityCount(),
-                        PreviewEntityScene.failedTypeCount());
-            }
-            return layers.isEmpty() && dynamicCells.isEmpty() && entityScene.isEmpty() ? null
-                    : new PreviewBaked(snapshot, PreviewBaked.contentHash(snapshot), layers, dynamicCells,
-                            entityScene);
-        } catch (Throwable error) {
+            return job.result();
+        } catch (RuntimeException error) {
             CreateCMPOR.LOGGER.warn("[预览] 烘焙失败，本次不渲染该工厂的微缩内容", error);
             return null;
+        }
+    }
+
+    /** 单个快照拥有自己的缓冲，每帧推进，不跨帧持有全局渲染缓存。
+     *  A resumable bake owns its buffers and never holds the model renderer cache between frames. */
+    public static final class Job implements AutoCloseable {
+        private final PreviewSnapshot snapshot;
+        private final VirtualRenderWorld world;
+        private final BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
+        private final BakedModel missingModel = Minecraft.getInstance().getModelManager().getMissingModel();
+        private final RandomSource random = RandomSource.create();
+        private final PoseStack pose = new PoseStack();
+        private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        private final List<RenderType> renderTypes = RenderType.chunkBufferLayers();
+        private final LayerBuilder[] builders = new LayerBuilder[renderTypes.size()];
+        private final Map<RenderType, SuperByteBuffer> layers = new LinkedHashMap<>();
+        private int cursor;
+        private boolean worldReady;
+        private int finishLayer;
+        private int skipped;
+        private int proxies;
+        private int slices;
+        private int quads;
+        private boolean finished;
+        private PreviewBaked result;
+
+        public Job(Level sourceLevel, PreviewSnapshot snapshot) {
+            this.snapshot = snapshot;
+            int worldHeight = Math.ceilDiv(snapshot.height(), 16) * 16;
+            this.world = new NonVisualVirtualWorld(sourceLevel, 0, worldHeight, BlockPos.ZERO, () -> {
+            });
+        }
+
+        public PreviewSnapshot snapshot() {
+            return snapshot;
+        }
+
+        public PreviewBaked result() {
+            return result;
+        }
+
+        public boolean advance() {
+            return advance(CELLS_PER_SLICE, SLICE_NS);
+        }
+
+        private boolean advance(int limit, long budget) {
+            if (finished) return true;
+            slices++;
+            long started = System.nanoTime();
+            int available = snapshot.storedCellCount() - cursor;
+            int count = Math.min(limit, available);
+            if (!worldReady) {
+                for (int i = 0; i < count; i++) {
+                    installCell(cursor++);
+                    if ((i & 31) == 31 && System.nanoTime() - started >= budget) break;
+                }
+                if (cursor == snapshot.storedCellCount()) {
+                    worldReady = true;
+                    cursor = 0;
+                }
+                return false;
+            }
+            if (available > 0) {
+                ModelBlockRenderer.enableCaching();
+                try {
+                    for (int i = 0; i < count; i++) {
+                        bakeCell(cursor++);
+                        if ((i & 31) == 31 && System.nanoTime() - started >= budget) break;
+                    }
+                } finally {
+                    ModelBlockRenderer.clearCache();
+                }
+                return false;
+            }
+            while (finishLayer < builders.length) {
+                int slot = finishLayer++;
+                LayerBuilder builder = builders[slot];
+                if (builder == null) continue;
+                SuperByteBuffer buffer = builder.end();
+                builder.close();
+                builders[slot] = null;
+                if (buffer != null && !buffer.isEmpty()) layers.put(renderTypes.get(slot), buffer);
+                if (budget != Long.MAX_VALUE) return false;
+            }
+            finish();
+            finished = true;
+            return true;
+        }
+
+        private void position(int linear) {
+            int width = snapshot.width();
+            int height = snapshot.height();
+            pos.set(linear % width, (linear / width) % height, linear / (width * height));
+        }
+
+        private void installCell(int ordinal) {
+            int paletteId = snapshot.storedPaletteIndex(ordinal);
+            if (paletteId == 0) return;
+            BlockState state = snapshot.palette().get(paletteId);
+            position(snapshot.storedCellIndex(ordinal));
+            world.setBlock(pos, state, 2);
+            if (!state.hasBlockEntity() || !(state.getBlock() instanceof EntityBlock entityBlock)) return;
+            try {
+                BlockEntity proxy = entityBlock.newBlockEntity(pos, state);
+                if (proxy == null) return;
+                proxy.setLevel(world);
+                proxy.setBlockState(state);
+                world.setBlockEntity(proxy);
+                int group = snapshot.storedGroup(ordinal);
+                if (group > 0 && proxy instanceof IMultiBlockEntityContainer container) {
+                    // 客户端代理必须标记为虚拟，才能设置控制器。 / Virtual proxies accept controller changes.
+                    if (proxy instanceof SmartBlockEntity smart) smart.markVirtual();
+                    container.setController(PreviewSnapshot.syntheticController(group));
+                }
+                proxies++;
+            } catch (Throwable error) {
+                com.yansunsky.createcmpor.util.VirtualMachineErrors.rethrowIfPresent(error);
+                CreateCMPOR.LOGGER.debug("[预览] 代理方块实体创建失败：{}", state, error);
+            }
+        }
+
+        private void bakeCell(int ordinal) {
+            int paletteId = snapshot.storedPaletteIndex(ordinal);
+            if (paletteId == 0) return;
+            BlockState state = snapshot.palette().get(paletteId);
+            int linear = snapshot.storedCellIndex(ordinal);
+            PreviewDynamicParts.Rotation rotation = PreviewDynamicParts.resolve(state);
+            if (rotation != null && rotation.replacesStatic() && snapshot.isMoving(linear)) return;
+            position(linear);
+            BakedModel model = dispatcher.getBlockModel(state);
+            if (model == missingModel) {
+                skipped++;
+                return;
+            }
+            ModelData modelData = model.getModelData(world, pos, state, world.getModelData(pos));
+            // 连通信息不存在时使用原始四边形。 / Use ordinary quads if no connectivity is available.
+            if (model instanceof com.simibubi.create.foundation.block.connected.CTModel
+                    && snapshot.storedGroup(ordinal) == 0) modelData = ModelData.EMPTY;
+            long seed = state.getSeed(pos);
+            random.setSeed(seed);
+            var supportedLayers = model.getRenderTypes(state, random, modelData);
+            pose.pushPose();
+            try {
+                pose.translate(pos.getX(), pos.getY(), pos.getZ());
+                for (int i = 0; i < renderTypes.size(); i++) {
+                    RenderType layer = renderTypes.get(i);
+                    if (!supportedLayers.contains(layer)) continue;
+                    LayerBuilder builder = builders[i];
+                    if (builder == null) {
+                        builder = new LayerBuilder(this);
+                        builders[i] = builder;
+                        builder.begin();
+                    }
+                    dispatcher.getModelRenderer().tesselateBlock(world, model, state, pos, pose, builder, true,
+                            random, seed, OverlayTexture.NO_OVERLAY, modelData, layer);
+                }
+            } finally {
+                pose.popPose();
+            }
+        }
+
+        private void finish() {
+            var dynamicCells = buildDynamicCells(snapshot);
+            PreviewEntityScene entityScene = snapshot.entities().isEmpty() ? PreviewEntityScene.EMPTY
+                    : PreviewEntityScene.build(world, snapshot.entities(), speedScale(snapshot));
+            if (snapshot.isExact() || skipped > 0 || proxies > 0 || layers.isEmpty()) {
+                CreateCMPOR.LOGGER.info("[预览] 烘焙完成：{}网格 {}x{}x{}，图层 {} 个，代理 BE {} 个，跳过 {} 格"
+                                + "（非空气 {} 格，{} 个四边形，{} 批）",
+                        snapshot.isExact() ? "全精度 " : "", snapshot.width(), snapshot.height(), snapshot.depth(),
+                        layers.size(), proxies, skipped, snapshot.nonAirCount(), quads, slices);
+            }
+            if (!layers.isEmpty() || !dynamicCells.isEmpty() || !entityScene.isEmpty()) {
+                result = new PreviewBaked(snapshot, PreviewBaked.contentHash(snapshot), layers, dynamicCells, entityScene);
+            }
+        }
+
+        @Override
+        public void close() {
+            for (LayerBuilder builder : builders) {
+                if (builder != null) builder.close();
+            }
+        }
+    }
+
+    /** Catnip 默认使用一个全局临时缓冲。 / Use a private buffer across render slices and layers. */
+    private static final class LayerBuilder extends ShadedBlockSbbBuilder implements AutoCloseable {
+        private final Job job;
+        private final ByteBufferBuilder bytes = new ByteBufferBuilder(512);
+
+        LayerBuilder(Job job) {
+            this.job = job;
+        }
+
+        @Override
+        public void begin() {
+            bufferBuilder = new BufferBuilder(bytes, VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
+            shadeSwapVertices.clear();
+            currentShade = true;
+        }
+
+        private void countQuad() {
+            if (++job.quads > MAX_EXACT_QUADS && job.snapshot.isExact()) {
+                throw new IllegalStateException("exact preview quad budget exceeded");
+            }
+        }
+
+        @Override
+        public void putBulkData(PoseStack.Pose pose, BakedQuad quad, float red, float green, float blue, float alpha,
+                                int light, int overlay) {
+            countQuad();
+            super.putBulkData(pose, quad, red, green, blue, alpha, light, overlay);
+        }
+
+        @Override
+        public void putBulkData(PoseStack.Pose pose, BakedQuad quad, float[] brightness, float red, float green,
+                                float blue, float alpha, int[] lights, int overlay, boolean readExistingColor) {
+            countQuad();
+            super.putBulkData(pose, quad, brightness, red, green, blue, alpha, lights, overlay, readExistingColor);
+        }
+
+        @Override
+        public void close() {
+            bytes.close();
         }
     }
 

@@ -13,7 +13,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.world.phys.AABB;
 
 import java.util.ArrayList;
@@ -29,9 +31,8 @@ import java.util.Map;
  *
  * <p>只在评估固化那一刻调用一次（此后源房间已卸载，无法回查）。采集分两遍：
  * <ol>
- *     <li><b>第一遍</b>扫全房间，求出<b>非空气方块的包围盒</b>——这是取景与降采样的依据；</li>
- *     <li><b>第二遍</b>只在这个包围盒里逐格取方块状态：包围盒体积不超上限时<b>全分辨率</b>采集，
- *         超过时才按整数步长做盒式降采样（每组取组内出现次数最多的<b>非空气</b>方块）。</li>
+ *     <li><b>第一遍</b>遍历非空区段，同时精确取景并尝试记录原有方块。</li>
+ *     <li>精确记录超预算时，才在取景框内使用原来的有界盒式降采样。</li>
  * </ol>
  *
  * <p><b>为什么必须"先取景再降采样"（用户 2026-09-29 实机反馈修正）</b>：
@@ -58,11 +59,8 @@ import java.util.Map;
  */
 public final class PreviewCapture {
 
-    /** 降采样步长上限，防止病态配置导致死循环。 */
-    private static final int MAX_STEP = 32;
-
-    /** 源网格体积硬上限（45³≈9.1 万，留足余量），超过直接放弃采集。 */
-    private static final long MAX_SOURCE_VOLUME = 1_000_000L;
+    /** 同时限制全精度代理和动力读取。 / Bounds exact proxy creation and kinetic lookups. */
+    private static final int MAX_EXACT_BLOCK_ENTITIES = 4096;
 
     private PreviewCapture() {
     }
@@ -74,78 +72,80 @@ public final class PreviewCapture {
      * @return 快照；无内容或超限时返回 {@code null}
      */
     public static PreviewSnapshot capture(ServerLevel level, AABB innerBounds, int maxVolume) {
+        long started = System.nanoTime();
         BlockPos roomMin = BlockPos.containing(innerBounds.minX, innerBounds.minY, innerBounds.minZ);
         BlockPos maxExclusive = BlockPos.containing(innerBounds.maxX, innerBounds.maxY, innerBounds.maxZ);
         int roomWidth = maxExclusive.getX() - roomMin.getX();
         int roomHeight = maxExclusive.getY() - roomMin.getY();
         int roomDepth = maxExclusive.getZ() - roomMin.getZ();
-        if (roomWidth <= 0 || roomHeight <= 0 || roomDepth <= 0) {
-            CreateCMPOR.LOGGER.warn("[预览] 房间内界非法：{}x{}x{}，跳过预览", roomWidth, roomHeight, roomDepth);
+        if (roomWidth <= 0 || roomHeight <= 0 || roomDepth <= 0 || maxVolume <= 0) {
+            CreateCMPOR.LOGGER.warn("[预览] 房间内界或快照配额非法：{}x{}x{}，配额 {}", roomWidth, roomHeight, roomDepth, maxVolume);
             return null;
         }
-        long roomVolume = (long) roomWidth * roomHeight * roomDepth;
-        if (roomVolume > MAX_SOURCE_VOLUME) {
-            CreateCMPOR.LOGGER.warn("[预览] 房间体积 {} 超过采集上限 {}，跳过预览", roomVolume, MAX_SOURCE_VOLUME);
+        try {
+            return captureLoaded(level, innerBounds, roomMin, maxExclusive, maxVolume, started);
+        } catch (PreviewBlockSource.ScanLimit limit) {
+            VirtualMachineErrors.rethrowIfPresent(limit);
+            CreateCMPOR.LOGGER.warn("[预览] 房间 {}x{}x{} 超过采集预算（{}，{} ms），跳过预览",
+                    roomWidth, roomHeight, roomDepth, limit.getMessage(), elapsedMillis(started));
             return null;
         }
+    }
 
-        // 第一遍：求非空气包围盒（局部坐标，相对 roomMin）
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        int minX = roomWidth;
-        int minY = roomHeight;
-        int minZ = roomDepth;
-        int maxX = -1;
-        int maxY = -1;
-        int maxZ = -1;
-        for (int z = 0; z < roomDepth; z++) {
-            for (int y = 0; y < roomHeight; y++) {
-                for (int x = 0; x < roomWidth; x++) {
-                    if (level.getBlockState(cursor.set(roomMin.getX() + x, roomMin.getY() + y, roomMin.getZ() + z)).isAir()) {
-                        continue;
-                    }
-                    if (x < minX) {
-                        minX = x;
-                    }
-                    if (y < minY) {
-                        minY = y;
-                    }
-                    if (z < minZ) {
-                        minZ = z;
-                    }
-                    if (x > maxX) {
-                        maxX = x;
-                    }
-                    if (y > maxY) {
-                        maxY = y;
-                    }
-                    if (z > maxZ) {
-                        maxZ = z;
-                    }
-                }
-            }
-        }
-        if (maxX < 0) {
+    private static PreviewSnapshot captureLoaded(ServerLevel level, AABB innerBounds, BlockPos roomMin,
+                                                 BlockPos maxExclusive, int maxVolume, long started) {
+        PreviewBlockSource source = new PreviewBlockSource(level, roomMin, maxExclusive);
+        ContentBounds focus = new ContentBounds();
+        int roomWidth = maxExclusive.getX() - roomMin.getX();
+        int roomHeight = maxExclusive.getY() - roomMin.getY();
+        int roomDepth = maxExclusive.getZ() - roomMin.getZ();
+        boolean boundedRoom = Math.max(roomWidth, Math.max(roomHeight, roomDepth)) <= PreviewSnapshot.MAX_EXACT_SIDE;
+        ExactCapture exact = boundedRoom && source.hasAllChunks() ? new ExactCapture(roomMin, roomWidth, roomHeight) : null;
+        source.visit(roomMin.getX(), roomMin.getY(), roomMin.getZ(), maxExclusive.getX(), maxExclusive.getY(),
+                maxExclusive.getZ(), (state, x0, y0, z0, x1, y1, z1) -> {
+                    focus.include(state, x0, y0, z0, x1, y1, z1);
+                    if (exact != null) exact.accept(state, x0, y0, z0, x1, y1, z1);
+                });
+        if (focus.minX == Integer.MAX_VALUE) {
             CreateCMPOR.LOGGER.info("[预览] 房间内没有可用方块，跳过预览");
             return null;
         }
-        int focusWidth = maxX - minX + 1;
-        int focusHeight = maxY - minY + 1;
-        int focusDepth = maxZ - minZ + 1;
-
-        // 步长只按"取景后的体积"决定：能全分辨率就全分辨率
-        int step = 1;
-        while (step < MAX_STEP) {
-            long sampled = (long) ceilDiv(focusWidth, step) * ceilDiv(focusHeight, step)
-                    * ceilDiv(focusDepth, step);
-            if (sampled <= maxVolume) {
-                break;
+        int focusWidth = focus.maxX - focus.minX;
+        int focusHeight = focus.maxY - focus.minY;
+        int focusDepth = focus.maxZ - focus.minZ;
+        if (exact != null && exact.failure == null) {
+            PreviewSnapshot result = exact.finish(level, innerBounds, focus, focusWidth, focusHeight, focusDepth);
+            int payloadSize = result.encodedSize();
+            int byteLimit = Math.min(PreviewSnapshot.MAX_EXACT_TAG_BYTES, Config.PREVIEW_SYNC_MAX_KB.get() * 1024);
+            if (payloadSize <= byteLimit) {
+                CreateCMPOR.LOGGER.info(
+                        "[预览] 采集完成：房间 {}x{}x{} → 全精度 {}x{}x{}，非空气 {} 格，调色板 {} 种，实体 {} 只，{} 字节，耗时 {} ms",
+                        roomWidth, roomHeight, roomDepth, focusWidth, focusHeight, focusDepth, result.nonAirCount(),
+                        result.paletteSize(), result.entityCount(), payloadSize, elapsedMillis(started));
+                return result;
             }
-            step++;
+            exact.failure = "snapshot bytes " + payloadSize + " > " + byteLimit;
         }
+        String reason = exact == null ? (boundedRoom ? "source chunks unavailable" : "room dimensions") : exact.failure;
+        CreateCMPOR.LOGGER.info("[预览] 房间 {}x{}x{} 未保存全精度（{}），改用原有预览",
+                roomWidth, roomHeight, roomDepth, reason);
 
-        int width = ceilDiv(focusWidth, step);
-        int height = ceilDiv(focusHeight, step);
-        int depth = ceilDiv(focusDepth, step);
+        // 内容包围盒决定步长。二分查找最小可行步长，确保即使最低快照配额也不会被超过。
+        int step = 1;
+        int high = Math.max(focusWidth, Math.max(focusHeight, focusDepth));
+        while (step < high) {
+            int mid = step + (high - step) / 2;
+            long sampled = (long) Math.ceilDiv(focusWidth, mid) * Math.ceilDiv(focusHeight, mid)
+                    * Math.ceilDiv(focusDepth, mid);
+            if (sampled <= maxVolume) {
+                high = mid;
+            } else {
+                step = mid + 1;
+            }
+        }
+        int width = Math.ceilDiv(focusWidth, step);
+        int height = Math.ceilDiv(focusHeight, step);
+        int depth = Math.ceilDiv(focusDepth, step);
 
         Map<BlockState, Integer> indexByState = new HashMap<>();
         List<BlockState> palette = new ArrayList<>();
@@ -154,8 +154,7 @@ public final class PreviewCapture {
         // 连通组表：只在全分辨率采集时有效（降采样后一格代表多方块，连通关系不再有意义）
         byte[] groups = step == 1 ? new byte[cells.length] : null;
         Map<BlockPos, Integer> groupIds = groups == null ? null : new HashMap<>();
-        Map<BlockState, int[]> histogram = step > 1 ? new HashMap<>() : null;
-        Map<BlockState, Long> dominantPositionOf = step > 1 ? new HashMap<>() : null;
+        CellVotes votes = step > 1 ? new CellVotes() : null;
         BlockPos.MutableBlockPos sample = new BlockPos.MutableBlockPos();
         BlockPos.MutableBlockPos dominantPos = new BlockPos.MutableBlockPos();
 
@@ -169,12 +168,19 @@ public final class PreviewCapture {
         for (int z = 0; z < depth; z++) {
             for (int y = 0; y < height; y++) {
                 for (int x = 0; x < width; x++) {
-                    BlockState state = step == 1
-                            ? level.getBlockState(sample.set(roomMin.getX() + minX + x,
-                                    roomMin.getY() + minY + y, roomMin.getZ() + minZ + z))
-                            : dominantState(level, roomMin, minX, minY, minZ, x, y, z, step,
-                                    focusWidth, focusHeight, focusDepth, histogram, sample, dominantPos,
-                                    dominantPositionOf);
+                    int minX = focus.minX + x * step;
+                    int minY = focus.minY + y * step;
+                    int minZ = focus.minZ + z * step;
+                    BlockState state;
+                    if (votes == null) {
+                        sample.set(minX, minY, minZ);
+                        state = source.stateAt(minX, minY, minZ);
+                    } else {
+                        votes.clear();
+                        source.visit(minX, minY, minZ, Math.min(minX + step, focus.maxX),
+                                Math.min(minY + step, focus.maxY), Math.min(minZ + step, focus.maxZ), votes);
+                        state = votes.dominantState(dominantPos);
+                    }
                     if (state == null || state.isAir()) {
                         continue;
                     }
@@ -191,7 +197,7 @@ public final class PreviewCapture {
                         indexByState.put(state, index);
                     }
                     cells[linear] = index.byteValue();
-                    if (groups != null) {
+                    if (groups != null && state.hasBlockEntity()) {
                         recordGroup(level, sample, groups, groupIds, linear);
                     }
                     if (collectSpeed && state.hasBlockEntity()) {
@@ -217,7 +223,7 @@ public final class PreviewCapture {
         float[] finalValues = speedCount == 0 ? null : Arrays.copyOf(speedValues, speedCount);
         // v4：实体表。取景原点 = 房间最小角 + 包围盒最小角（与 cells 同一坐标系），
         // 采到实体的坐标再按降采样步长折算——于是客户端在同一缩放变换下摆位即可。
-        BlockPos focusOrigin = roomMin.offset(minX, minY, minZ);
+        BlockPos focusOrigin = new BlockPos(focus.minX, focus.minY, focus.minZ);
         List<PreviewSnapshot.EntityRecord> entities =
                 collectEntities(level, innerBounds, focusOrigin, step, width, height, depth);
         PreviewSnapshot result = new PreviewSnapshot(width, height, depth, palette, cells, groups,
@@ -228,10 +234,11 @@ public final class PreviewCapture {
         }
         CreateCMPOR.LOGGER.info(
                 "[预览] 采集完成：房间 {}x{}x{} → 取景 {}x{}x{}（步长 {}）→ 快照 {}x{}x{}，非空气 {} 格，"
-                        + "调色板 {} 种，实体 {} 只，约 {} 字节",
-                roomWidth, roomHeight, roomDepth, focusWidth, focusHeight, focusDepth, step,
+                        + "调色板 {} 种，实体 {} 只，约 {} 字节，耗时 {} ms",
+                maxExclusive.getX() - roomMin.getX(), maxExclusive.getY() - roomMin.getY(),
+                maxExclusive.getZ() - roomMin.getZ(), focusWidth, focusHeight, focusDepth, step,
                 result.width(), result.height(), result.depth(), result.nonAirCount(),
-                result.paletteSize(), result.entityCount(), result.encodedSize());
+                result.paletteSize(), result.entityCount(), result.encodedSize(), elapsedMillis(started));
         if (!collectSpeed) {
             CreateCMPOR.LOGGER.info("[预览] 动画已关闭（preview.factoryPreviewAnimationSeconds = 0），预览为静态，快照不含速度表");
         } else if (result.movingCount() == 0) {
@@ -696,72 +703,171 @@ public final class PreviewCapture {
         groups[cellIndex] = group.byteValue();
     }
 
-    /**
-     * 盒式降采样：取 {@code step³} 组内出现次数最多的非空气方块（全空气则返回 null）。
-     *
-     * <p>选取逻辑与 0.4.0 逐字一致（同一份 histogram + 同一套"严格大于"比较），
-     * 只是顺带把"每个候选方块第一次出现的位置"记进 {@code positionOf}，用于给 {@code winner} 出参定位。
-     *
-     * <p>{@code winner} 为出参：降采样格的代表位置（胜出方块首次出现的坐标）。v3 采集转速时按它读 BE
-     * ——渲染画的就是这个"代表方块"，转速自然也该取它的，否则会把一个没被画出来的方块的速度
-     * 安到代表方块身上。<b>已知局限</b>：降采样格只能表达一个转速，同一格里同时有外壳与传动轴时
-     * 只有代表方块的速度可用。
-     */
-    private static BlockState dominantState(ServerLevel level, BlockPos roomMin,
-                                            int focusMinX, int focusMinY, int focusMinZ,
-                                            int x, int y, int z, int step,
-                                            int focusWidth, int focusHeight, int focusDepth,
-                                            Map<BlockState, int[]> histogram, BlockPos.MutableBlockPos cursor,
-                                            BlockPos.MutableBlockPos winner, Map<BlockState, Long> positionOf) {
-        histogram.clear();
-        positionOf.clear();
-        for (int dz = 0; dz < step; dz++) {
-            int sz = z * step + dz;
-            if (sz >= focusDepth) {
-                break;
-            }
-            for (int dy = 0; dy < step; dy++) {
-                int sy = y * step + dy;
-                if (sy >= focusHeight) {
-                    break;
-                }
-                for (int dx = 0; dx < step; dx++) {
-                    int sx = x * step + dx;
-                    if (sx >= focusWidth) {
-                        break;
-                    }
-                    BlockState state = level.getBlockState(cursor.set(
-                            roomMin.getX() + focusMinX + sx,
-                            roomMin.getY() + focusMinY + sy,
-                            roomMin.getZ() + focusMinZ + sz));
-                    if (state.isAir()) {
-                        continue;
-                    }
-                    if (histogram.computeIfAbsent(state, ignored -> new int[1])[0] == 0) {
-                        positionOf.put(state, cursor.asLong());
-                    }
-                    histogram.get(state)[0]++;
-                }
-            }
-        }
-        BlockState best = null;
-        int bestCount = 0;
-        for (Map.Entry<BlockState, int[]> entry : histogram.entrySet()) {
-            if (entry.getValue()[0] > bestCount) {
-                best = entry.getKey();
-                bestCount = entry.getValue()[0];
-            }
-        }
-        Long packed = best == null ? null : positionOf.get(best);
-        winner.set(0, 0, 0);
-        if (packed != null) {
-            winner.set(BlockPos.getX(packed), BlockPos.getY(packed), BlockPos.getZ(packed));
-        }
-        return best;
+    private static double elapsedMillis(long started) {
+        return (System.nanoTime() - started) / 1_000_000.0;
     }
 
-    private static int ceilDiv(int value, int divisor) {
-        return (value + divisor - 1) / divisor;
+    /** 第一次扫描同时收集原房线性格，存盘前按取景范围重排。 / Collects original cells on the focus pass. */
+    private static final class ExactCapture {
+        private final BlockPos roomMin;
+        private final int roomWidth;
+        private final int roomHeight;
+        private final LongArrayList blocks = new LongArrayList();
+        private final Map<BlockState, Integer> paletteIds = new HashMap<>();
+        private final List<BlockState> palette = new ArrayList<>(List.of(Blocks.AIR.defaultBlockState()));
+        private int blockEntities;
+        private String failure;
+
+        ExactCapture(BlockPos roomMin, int roomWidth, int roomHeight) {
+            this.roomMin = roomMin;
+            this.roomWidth = roomWidth;
+            this.roomHeight = roomHeight;
+        }
+
+        void accept(BlockState state, int x0, int y0, int z0, int x1, int y1, int z1) {
+            if (failure != null) return;
+            int count = (x1 - x0) * (y1 - y0) * (z1 - z0);
+            if (count > PreviewSnapshot.MAX_EXACT_BLOCKS - blocks.size()) {
+                failure = "non-air block limit " + PreviewSnapshot.MAX_EXACT_BLOCKS;
+                return;
+            }
+            if (state.hasBlockEntity()) {
+                blockEntities += count;
+                if (blockEntities > MAX_EXACT_BLOCK_ENTITIES) {
+                    failure = "block entity limit " + MAX_EXACT_BLOCK_ENTITIES;
+                    return;
+                }
+            }
+            Integer id = paletteIds.get(state);
+            if (id == null) {
+                if (palette.size() > PreviewSnapshot.MAX_EXACT_PALETTE) {
+                    failure = "palette limit " + PreviewSnapshot.MAX_EXACT_PALETTE;
+                    return;
+                }
+                id = palette.size();
+                palette.add(state);
+                paletteIds.put(state, id);
+            }
+            for (int z = z0; z < z1; z++) {
+                for (int y = y0; y < y1; y++) {
+                    int row = roomWidth * (y - roomMin.getY() + roomHeight * (z - roomMin.getZ())) - roomMin.getX();
+                    for (int x = x0; x < x1; x++) {
+                        blocks.add(((long) (row + x) << Short.SIZE) | id);
+                    }
+                }
+            }
+        }
+
+        PreviewSnapshot finish(ServerLevel level, AABB bounds, ContentBounds focus, int width, int height, int depth) {
+            int count = blocks.size();
+            long[] sorted = blocks.elements();
+            Arrays.sort(sorted, 0, count);
+            int[] positions = new int[count];
+            short[] states = new short[count];
+            byte[] groups = blockEntities == 0 ? null : new byte[count];
+            Map<BlockPos, Integer> groupIds = new HashMap<>();
+            float animationSeconds = Config.PREVIEW_ANIMATION_SECONDS.get();
+            int[] speedIndices = animationSeconds > 0 ? new int[blockEntities] : new int[0];
+            float[] speedValues = new float[speedIndices.length];
+            int moving = 0;
+            BlockPos origin = new BlockPos(focus.minX, focus.minY, focus.minZ);
+            BlockPos offset = origin.subtract(roomMin);
+            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+            for (int i = 0; i < count; i++) {
+                long cell = sorted[i];
+                int linear = (int) (cell >>> Short.SIZE);
+                int x = linear % roomWidth;
+                int yz = linear / roomWidth;
+                int y = yz % roomHeight;
+                int z = yz / roomHeight;
+                int cropIndex = x - offset.getX() + width * (y - offset.getY() + height * (z - offset.getZ()));
+                positions[i] = cropIndex;
+                states[i] = (short) cell;
+                if (groups != null && palette.get(Short.toUnsignedInt(states[i])).hasBlockEntity()) {
+                    pos.set(roomMin.getX() + x, roomMin.getY() + y, roomMin.getZ() + z);
+                    recordGroup(level, pos, groups, groupIds, i);
+                    if (animationSeconds > 0) {
+                        float speed = readKineticSpeed(level, pos);
+                        if (Math.abs(speed) > PreviewSnapshot.SPEED_EPSILON) {
+                            speedIndices[moving] = cropIndex;
+                            speedValues[moving++] = speed;
+                        }
+                    }
+                }
+            }
+            var entities = collectEntities(level, bounds, origin, 1, width, height, depth);
+            return PreviewSnapshot.exact(width, height, depth, offset, palette, positions, states,
+                    groupIds.isEmpty() ? null : groups, Arrays.copyOf(speedIndices, moving),
+                    Arrays.copyOf(speedValues, moving), moving == 0 ? 0 : animationSeconds, entities);
+        }
+    }
+
+    private static final class ContentBounds {
+        private int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        private int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+
+        void include(BlockState state, int x0, int y0, int z0, int x1, int y1, int z1) {
+            minX = Math.min(minX, x0);
+            minY = Math.min(minY, y0);
+            minZ = Math.min(minZ, z0);
+            maxX = Math.max(maxX, x1);
+            maxY = Math.max(maxY, y1);
+            maxZ = Math.max(maxZ, z1);
+        }
+    }
+
+    /** 合并同材质方块的票数，保留代表格以读取转速。空气从不投票。 */
+    private static final class CellVotes implements PreviewBlockSource.BoxVisitor {
+        private final Map<BlockState, Vote> counts = new HashMap<>();
+
+        void clear() {
+            counts.clear();
+        }
+
+        @Override
+        public void accept(BlockState state, int x0, int y0, int z0, int x1, int y1, int z1) {
+            Vote vote = counts.get(state);
+            if (vote == null) {
+                vote = new Vote(x0, y0, z0);
+                counts.put(state, vote);
+            } else if (vote.isAfter(x0, y0, z0)) {
+                vote.x = x0;
+                vote.y = y0;
+                vote.z = z0;
+            }
+            vote.count += (x1 - x0) * (y1 - y0) * (z1 - z0);
+        }
+
+        BlockState dominantState(BlockPos.MutableBlockPos pos) {
+            BlockState state = null;
+            Vote best = null;
+            for (var entry : counts.entrySet()) {
+                Vote vote = entry.getValue();
+                if (best == null || vote.count > best.count
+                        || vote.count == best.count && best.isAfter(vote.x, vote.y, vote.z)) {
+                    state = entry.getKey();
+                    best = vote;
+                }
+            }
+            if (best != null) {
+                pos.set(best.x, best.y, best.z);
+            }
+            return state;
+        }
+    }
+
+    private static final class Vote {
+        int x, y, z, count;
+
+        Vote(int x, int y, int z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+
+        boolean isAfter(int x, int y, int z) {
+            return this.z > z || this.z == z && (this.y > y || this.y == y && this.x > x);
+        }
     }
 
     /** 供调试命令使用：把调色板前若干项格式化成"方块 ×数量"的可读文本。 */

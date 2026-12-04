@@ -2445,7 +2445,7 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
             tag.put("restore_machine", restoreMachineNbt.copy());
         }
         if (shouldWritePreview(clientPacket)) {
-            tag.put("preview", previewSnapshot.save());
+            tag.put("preview", clientPacket ? previewPayloadTag() : previewSnapshot.save());
         }
         if (clientPacket) {
             // 轻量元数据：永远写（约 6 字节），客户端靠它判断"本地缓存是否过期"。
@@ -2500,13 +2500,14 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
         if (!clientPacket) {
             return true;
         }
-        if (carryPreviewOnce) {
-            return true;
+        boolean full = Config.PREVIEW_SYNC_MODE.get() == Config.PreviewSyncMode.FULL
+                || com.yansunsky.createcmpor.network.ModNetwork.forcedFull();
+        // 全精度默认按需发送；旧格式保留固化时的首包同步。 / Keep exact previews out of ordinary ON_DEMAND tags.
+        if (previewSnapshot.isExact()) {
+            return full && !skipPreviewInClientPayload
+                    && previewEncodedSize() <= Config.PREVIEW_SYNC_MAX_KB.get() * 1024;
         }
-        // 检测到旧客户端时，网络层会要求整体降级为 FULL（tag 是全渠道广播的，只能整体降）
-        return (Config.PREVIEW_SYNC_MODE.get() == Config.PreviewSyncMode.FULL
-                || com.yansunsky.createcmpor.network.ModNetwork.forcedFull())
-                && !skipPreviewInClientPayload;
+        return carryPreviewOnce || full && !skipPreviewInClientPayload;
     }
 
     // ===== 物品表：键 = 身份签名（可能含 "#组件摘要"，故原样存取，不做 id 解析） =====

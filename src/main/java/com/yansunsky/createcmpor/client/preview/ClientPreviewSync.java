@@ -206,8 +206,9 @@ public final class ClientPreviewSync {
                         entry.rev = payload.rev();
                         return;
                     }
-                    cachedBytes += snapshot.encodedSize() - entry.bytes;
-                    entry.bytes = snapshot.encodedSize();
+                    int receivedBytes = payload.preview().orElseThrow().sizeInBytes();
+                    cachedBytes += receivedBytes - entry.bytes;
+                    entry.bytes = receivedBytes;
                     entry.snapshot = snapshot;
                     entry.rev = payload.rev();
                     entry.absent = false;
@@ -219,7 +220,7 @@ public final class ClientPreviewSync {
                         firstArrivalLogged = true;
                         CreateCMPOR.LOGGER.info("[预览同步] 首个按需快照已到达：{} rev={} {} KB"
                                         + "（之后命中本地缓存不再请求）",
-                                payload.pos(), payload.rev(), snapshot.encodedSize() / 1024);
+                                payload.pos(), payload.rev(), receivedBytes / 1024);
                     }
                     evictIfNeeded();
                 }

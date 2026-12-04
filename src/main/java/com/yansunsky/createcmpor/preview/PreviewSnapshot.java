@@ -54,6 +54,17 @@ public final class PreviewSnapshot {
     /** 可加载的最低版本：v2 视为"全静态"（无转速表），再早的版本结构不同，直接丢弃。 */
     public static final int MIN_SUPPORTED_VERSION = 2;
 
+    /** v5 保留原方块坐标，不做降采样。 / v5 stores sparse, unresampled blocks. */
+    private static final int EXACT_FORMAT_VERSION = 5;
+    /** CompactExpansion 最大内边长。 / Largest supported exact-preview room interior side. */
+    static final int MAX_EXACT_SIDE = 255;
+    /** 限制全精度快照的记录、代理和烘焙工作量。 / Bounds stored blocks and bake work. */
+    static final int MAX_EXACT_BLOCKS = 262_144;
+    /** 稀疏预览的非空气状态上限。 / Maximum non-air palette entries for an exact snapshot. */
+    static final int MAX_EXACT_PALETTE = 4095;
+    /** 为 NeoForge 客户端负载和 NBT 配额留出余量。 / Leaves headroom for the client payload and NBT quota. */
+    static final int MAX_EXACT_TAG_BYTES = 768 * 1024;
+
     /** 调色板上限：索引 0 占一个，其余用无符号 byte 表达，故最多 255 种非空气方块。 */
     public static final int MAX_PALETTE = 255;
 
@@ -69,6 +80,12 @@ public final class PreviewSnapshot {
     private final List<BlockState> palette;
     private final byte[] cells;
     private final byte[] groups;
+    private final int volume;
+    private final int nonAirCount;
+    private final ExactCells exact;
+
+    private record ExactCells(BlockPos roomOffset, int[] positions, short[] states, byte[] encoded) {
+    }
 
     /** 稀疏转速表：与 {@link #speedValues} 等长、按格索引严格升序；无转速时为长度 0 的数组，永不为 null。 */
     private final int[] speedIndices;
@@ -130,14 +147,33 @@ public final class PreviewSnapshot {
     public PreviewSnapshot(int width, int height, int depth, List<BlockState> palette, byte[] cells, byte[] groups,
                            int[] speedIndices, float[] speedValues, float animationSeconds,
                            List<EntityRecord> entities) {
-        if (width <= 0 || height <= 0 || depth <= 0) {
-            throw new IllegalArgumentException("预览网格尺寸非法：" + width + "x" + height + "x" + depth);
+        this(width, height, depth, palette, cells, groups, speedIndices, speedValues, animationSeconds, entities, null);
+    }
+
+    static PreviewSnapshot exact(int width, int height, int depth, BlockPos roomOffset, List<BlockState> palette,
+                                 int[] positions, short[] states, byte[] groups, int[] speedIndices,
+                                 float[] speedValues, float animationSeconds, List<EntityRecord> entities) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(positions.length * 2);
+        int previous = -1;
+        for (int i = 0; i < positions.length; i++) {
+            writeVarInt(out, positions[i] - previous);
+            writeVarInt(out, Short.toUnsignedInt(states[i]));
+            previous = positions[i];
         }
-        if (cells.length != width * height * depth) {
-            throw new IllegalArgumentException("预览网格长度不匹配：期望 " + (width * height * depth)
-                    + "，实际 " + cells.length);
+        var blocks = new ExactCells(roomOffset, positions, states, out.toByteArray());
+        return new PreviewSnapshot(width, height, depth, palette, null, groups, speedIndices, speedValues,
+                animationSeconds, entities, blocks);
+    }
+
+    private PreviewSnapshot(int width, int height, int depth, List<BlockState> palette, byte[] cells, byte[] groups,
+                            int[] speedIndices, float[] speedValues, float animationSeconds,
+                            List<EntityRecord> entities, ExactCells exact) {
+        int volume = checkedVolume(width, height, depth);
+        if (volume <= 0 || (exact == null && cells.length != volume)) {
+            throw new IllegalArgumentException("预览网格尺寸或长度非法：" + width + "x" + height + "x" + depth);
         }
-        if (groups != null && groups.length != cells.length) {
+        int storedCount = exact == null ? volume : exact.positions().length;
+        if (groups != null && groups.length != storedCount) {
             throw new IllegalArgumentException("连通组表长度必须与网格一致");
         }
         if (palette.isEmpty() || !palette.getFirst().isAir()) {
@@ -149,7 +185,7 @@ public final class PreviewSnapshot {
             throw new IllegalArgumentException("转速表的索引与取值长度不一致");
         }
         for (int i = 0; i < indices.length; i++) {
-            if (indices[i] < 0 || indices[i] >= cells.length) {
+            if (indices[i] < 0 || indices[i] >= volume) {
                 throw new IllegalArgumentException("转速表格索引越界：" + indices[i]);
             }
             if (i > 0 && indices[i] <= indices[i - 1]) {
@@ -162,6 +198,15 @@ public final class PreviewSnapshot {
         this.palette = List.copyOf(palette);
         this.cells = cells;
         this.groups = groups;
+        this.volume = volume;
+        this.exact = exact;
+        int occupied = 0;
+        if (exact == null) {
+            for (byte cell : cells) {
+                if (cell != 0) occupied++;
+            }
+        }
+        this.nonAirCount = exact == null ? occupied : storedCount;
         this.speedIndices = indices;
         this.speedValues = values;
         this.animationSeconds = Math.max(0.0F, animationSeconds);
@@ -190,18 +235,38 @@ public final class PreviewSnapshot {
 
     /** 网格总格数（含空气）。 */
     public int volume() {
-        return cells.length;
+        return volume;
     }
 
     /** 非空气格数。 */
     public int nonAirCount() {
-        int count = 0;
-        for (byte cell : cells) {
-            if (cell != 0) {
-                count++;
-            }
-        }
-        return count;
+        return nonAirCount;
+    }
+
+    public boolean isExact() {
+        return exact != null;
+    }
+
+    /** 全精度取景框的原点，相对于房间内界。 / Exact crop origin relative to the room interior. */
+    public BlockPos roomOffset() {
+        return exact == null ? BlockPos.ZERO : exact.roomOffset();
+    }
+
+    /** 遍历存储的格子，稀疏快照不枚举空气。 / Iterate stored cells without visiting sparse air. */
+    public int storedCellCount() {
+        return exact == null ? volume : nonAirCount;
+    }
+
+    public int storedCellIndex(int ordinal) {
+        return exact == null ? ordinal : exact.positions()[ordinal];
+    }
+
+    public int storedPaletteIndex(int ordinal) {
+        return exact == null ? Byte.toUnsignedInt(cells[ordinal]) : Short.toUnsignedInt(exact.states()[ordinal]);
+    }
+
+    public int storedGroup(int ordinal) {
+        return groups == null ? 0 : Byte.toUnsignedInt(groups[ordinal]);
     }
 
     /** 调色板条目数（含索引 0 的空气）。 */
@@ -224,18 +289,20 @@ public final class PreviewSnapshot {
 
     /** 线性下标的连通组号（0 = 无组/单方块）。 */
     public int groupAt(int linearIndex) {
-        if (groups == null || linearIndex < 0 || linearIndex >= groups.length) {
+        if (groups == null || linearIndex < 0 || linearIndex >= volume) {
             return 0;
         }
-        return groups[linearIndex] & 0xFF;
+        int ordinal = exact == null ? linearIndex : Arrays.binarySearch(exact.positions(), linearIndex);
+        return ordinal < 0 ? 0 : storedGroup(ordinal);
     }
 
     /** 按线性下标取调色板索引（0 = 空气）。越界返回 0。 */
     public int indexAt(int linearIndex) {
-        if (linearIndex < 0 || linearIndex >= cells.length) {
+        if (linearIndex < 0 || linearIndex >= volume) {
             return 0;
         }
-        return cells[linearIndex] & 0xFF;
+        int ordinal = exact == null ? linearIndex : Arrays.binarySearch(exact.positions(), linearIndex);
+        return ordinal < 0 ? 0 : storedPaletteIndex(ordinal);
     }
 
     /** 按线性下标取方块状态；空气返回 {@code null}（渲染侧可直接跳过）。 */
@@ -321,7 +388,7 @@ public final class PreviewSnapshot {
 
     public CompoundTag save() {
         CompoundTag tag = new CompoundTag();
-        tag.putInt("version", FORMAT_VERSION);
+        tag.putInt("version", exact == null ? FORMAT_VERSION : EXACT_FORMAT_VERSION);
         tag.putInt("w", width);
         tag.putInt("h", height);
         tag.putInt("d", depth);
@@ -330,7 +397,13 @@ public final class PreviewSnapshot {
             paletteTag.add(StringTag.valueOf(BlockStateParser.serialize(palette.get(i))));
         }
         tag.put("palette", paletteTag);
-        tag.putByteArray("cells", cells);
+        if (exact == null) {
+            tag.putByteArray("cells", cells);
+        } else {
+            tag.putLong("roomOffset", exact.roomOffset().asLong());
+            tag.putInt("occupied", nonAirCount);
+            tag.putByteArray("sparseCells", exact.encoded());
+        }
         if (groups != null) {
             tag.putByteArray("groups", groups);
         }
@@ -411,22 +484,35 @@ public final class PreviewSnapshot {
      */
     public static PreviewSnapshot load(CompoundTag tag) {
         if (!tag.contains("w", Tag.TAG_INT) || !tag.contains("h", Tag.TAG_INT)
-                || !tag.contains("d", Tag.TAG_INT) || !tag.contains("cells", Tag.TAG_BYTE_ARRAY)) {
+                || !tag.contains("d", Tag.TAG_INT)) {
             return null;
         }
         int version = tag.getInt("version");
-        if (version < MIN_SUPPORTED_VERSION || version > FORMAT_VERSION) {
+        if (version < MIN_SUPPORTED_VERSION || version > EXACT_FORMAT_VERSION) {
             return null;
         }
         int width = tag.getInt("w");
         int height = tag.getInt("h");
         int depth = tag.getInt("d");
-        byte[] cells = tag.getByteArray("cells");
-        if (width <= 0 || height <= 0 || depth <= 0 || cells.length != width * height * depth) {
+        int volume = checkedVolume(width, height, depth);
+        if (volume <= 0) return null;
+        boolean exactFormat = version == EXACT_FORMAT_VERSION;
+        byte[] cells = exactFormat ? null : tag.getByteArray("cells");
+        int storedCount = exactFormat ? tag.getInt("occupied") : volume;
+        BlockPos offset = exactFormat ? BlockPos.of(tag.getLong("roomOffset")) : BlockPos.ZERO;
+        if (exactFormat) {
+            if (!tag.contains("roomOffset", Tag.TAG_LONG) || !tag.contains("occupied", Tag.TAG_INT)
+                    || storedCount <= 0 || storedCount > Math.min(MAX_EXACT_BLOCKS, volume)
+                    || !validExactAxis(offset.getX(), width) || !validExactAxis(offset.getY(), height)
+                    || !validExactAxis(offset.getZ(), depth) || tag.sizeInBytes() > MAX_EXACT_TAG_BYTES) {
+                return null;
+            }
+        } else if (cells.length != volume) {
             return null;
         }
         byte[] groups = tag.contains("groups", Tag.TAG_BYTE_ARRAY) ? tag.getByteArray("groups") : null;
-        if (groups != null && groups.length != cells.length) {
+        if (groups != null && groups.length != storedCount) {
+            if (exactFormat) return null;
             groups = null;
         }
 
@@ -434,7 +520,7 @@ public final class PreviewSnapshot {
         palette.add(Blocks.AIR.defaultBlockState());
         ListTag paletteTag = tag.getList("palette", Tag.TAG_STRING);
         for (int i = 0; i < paletteTag.size(); i++) {
-            if (palette.size() > MAX_PALETTE) {
+            if (palette.size() > (exactFormat ? MAX_EXACT_PALETTE : MAX_PALETTE)) {
                 return null;
             }
             try {
@@ -447,11 +533,21 @@ public final class PreviewSnapshot {
             }
         }
 
+        ExactCells exact = null;
+        if (exactFormat) {
+            exact = loadExactCells(tag.getByteArray("sparseCells"), offset, storedCount, volume, palette);
+            if (exact == null) return null;
+        } else {
+            for (byte cell : cells) {
+                if (Byte.toUnsignedInt(cell) >= palette.size()) return null;
+            }
+        }
+
         int[] speedIndices = null;
         float[] speedValues = null;
         float animationSeconds = 0.0F;
         if (version >= 3 && tag.contains("speeds", Tag.TAG_BYTE_ARRAY)) {
-            SparseTable table = decodeSpeeds(tag.getByteArray("speeds"), cells.length);
+            SparseTable table = decodeSpeeds(tag.getByteArray("speeds"), volume, storedCount);
             if (table != null) {
                 if (tag.contains("animSeconds", Tag.TAG_FLOAT)) {
                     animationSeconds = tag.getFloat("animSeconds");
@@ -467,10 +563,39 @@ public final class PreviewSnapshot {
             return new PreviewSnapshot(width, height, depth, palette, cells, groups,
                     speedIndices, speedValues, animationSeconds,
                     // v4 实体段：v2/v3 快照没有这个键 → 空表（"没有实体"是合法状态，不是损坏）
-                    version >= 4 ? loadEntities(tag) : List.of());
+                    version >= 4 ? loadEntities(tag) : List.of(), exact);
         } catch (IllegalArgumentException error) {
             return null;
         }
+    }
+
+    private static int checkedVolume(int width, int height, int depth) {
+        if (width <= 0 || height <= 0 || depth <= 0) return 0;
+        long plane = (long) width * height;
+        return plane > Integer.MAX_VALUE / depth ? 0 : (int) (plane * depth);
+    }
+
+    private static boolean validExactAxis(int offset, int side) {
+        return offset >= 0 && side <= MAX_EXACT_SIDE - offset;
+    }
+
+    /** 格索引增量和调色板索引各为一个无符号 VarInt。 / Positive cell deltas and palette IDs are VarInts. */
+    private static ExactCells loadExactCells(byte[] data, BlockPos offset, int count, int volume,
+                                             List<BlockState> palette) {
+        if (data.length < count * 2) return null;
+        ByteBuffer buffer = ByteBuffer.wrap(data);
+        int[] indices = new int[count];
+        short[] states = new short[count];
+        int previous = -1;
+        for (int i = 0; i < count; i++) {
+            int delta = readPositiveVarInt(buffer);
+            int state = readPositiveVarInt(buffer);
+            if (delta <= 0 || delta > volume - 1 - previous || state <= 0 || state >= palette.size()
+                    || palette.get(state).isAir()) return null;
+            indices[i] = previous += delta;
+            states[i] = (short) state;
+        }
+        return buffer.hasRemaining() ? null : new ExactCells(offset, indices, states, data);
     }
 
     /** 稀疏转速表的解码结果。 */
@@ -504,43 +629,30 @@ public final class PreviewSnapshot {
      * <p>校验：增量必须 &ge;1（保证索引严格升序、无重复）、索引必须落在网格内、
      * varint 最多 5 字节、float 必须是有限非零值。
      */
-    private static SparseTable decodeSpeeds(byte[] data, int volume) {
+    private static SparseTable decodeSpeeds(byte[] data, int volume, int maxEntries) {
         if (data.length == 0) {
             return null;
         }
         ByteBuffer buffer = ByteBuffer.wrap(data);
-        int[] indices = new int[Math.min(volume, 64)];
+        int[] indices = new int[Math.min(maxEntries, 64)];
         float[] values = new float[indices.length];
         int count = 0;
         int previous = -1;
         while (buffer.hasRemaining()) {
-            int delta = 0;
-            int shift = 0;
-            int read;
-            do {
-                if (!buffer.hasRemaining() || shift > 28) {
-                    return null;
-                }
-                read = buffer.get() & 0xFF;
-                delta |= (read & 0x7F) << shift;
-                shift += 7;
-            } while ((read & 0x80) != 0);
-            if (delta <= 0) {
+            int delta = readPositiveVarInt(buffer);
+            if (delta <= 0 || delta > volume - 1 - previous || buffer.remaining() < 4) {
                 return null;
             }
             int index = previous + delta;
-            if (index >= volume || buffer.remaining() < 4) {
-                return null;
-            }
             float value = buffer.getFloat();
             if (!Float.isFinite(value) || Math.abs(value) <= SPEED_EPSILON) {
                 return null;
             }
             if (count == indices.length) {
-                if (count >= volume) {
+                if (count >= maxEntries) {
                     return null;
                 }
-                int grown = Math.min(volume, Math.max(count + 1, count * 2));
+                int grown = Math.min(maxEntries, count * 2);
                 indices = Arrays.copyOf(indices, grown);
                 values = Arrays.copyOf(values, grown);
             }
@@ -553,6 +665,17 @@ public final class PreviewSnapshot {
             return null;
         }
         return new SparseTable(Arrays.copyOf(indices, count), Arrays.copyOf(values, count));
+    }
+
+    private static int readPositiveVarInt(ByteBuffer buffer) {
+        int value = 0;
+        for (int shift = 0; shift <= 28 && buffer.hasRemaining(); shift += 7) {
+            int next = Byte.toUnsignedInt(buffer.get());
+            if (shift == 28 && next > 7) return -1;
+            value |= (next & 0x7f) << shift;
+            if ((next & 0x80) == 0) return value;
+        }
+        return -1;
     }
 
     private static void writeVarInt(ByteArrayOutputStream out, int value) {
