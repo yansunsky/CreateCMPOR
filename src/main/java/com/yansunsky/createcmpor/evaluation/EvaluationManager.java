@@ -371,17 +371,15 @@ public final class EvaluationManager {
     }
 
     private void onBlockBreakUnfenced(BlockEvent.BreakEvent event) {
-        if (!event.getState().is(ModBlocks.EVALUATOR.get())) {
-            return;
-        }
-        event.setCanceled(true);
-        if (!(event.getPlayer() instanceof ServerPlayer player)) {
+        if (!(event.getPlayer() instanceof ServerPlayer player)
+                || !(event.getLevel() instanceof ServerLevel level) || level != player.serverLevel()
+                || !level.getBlockState(event.getPos()).is(ModBlocks.EVALUATOR.get())) {
             return;
         }
         boolean operator = player.hasPermissions(2);
 
         EvaluationSavedData data = EvaluationSavedData.get(player.server);
-        GlobalPos machinePos = GlobalPos.of(player.level().dimension(), event.getPos());
+        GlobalPos machinePos = GlobalPos.of(level.dimension(), event.getPos());
         Optional<EvaluationSession> session = data.sessionByMachine(machinePos);
         if (session.isPresent()) {
             if (!operator && !session.get().owner().equals(player.getUUID())) {
@@ -389,13 +387,15 @@ public final class EvaluationManager {
                         Component.translatable("message.createcmpor.evaluation.protected"), true);
                 return;
             }
-            failSession(player.server, data, session.get(),
-                    "message.createcmpor.evaluation.cancelled_by_break");
+            EvaluationSession active = session.get();
+            if (active.state() == EvaluationSession.State.ROLLING_BACK || evaluatorMissing(player.server, active)) {
+                return;
+            }
+            cancelByBreak(player.server, data, active);
             return;
         }
 
-        if (!(event.getLevel() instanceof ServerLevel level)
-                || !(level.getBlockEntity(event.getPos()) instanceof EvaluatorBlockEntity evaluator)) {
+        if (!(level.getBlockEntity(event.getPos()) instanceof EvaluatorBlockEntity evaluator)) {
             // 无方块实体（无镜像可恢复）：允许直接移除残留标记
             event.setCanceled(false);
             return;
@@ -419,6 +419,39 @@ public final class EvaluationManager {
         event.setCanceled(false);
         player.displayClientMessage(
                 Component.translatable("message.createcmpor.evaluation.orphan_removed"), false);
+    }
+
+    private void cancelByBreak(MinecraftServer server, EvaluationSavedData data, EvaluationSession session) {
+        String messageKey = "message.createcmpor.evaluation.cancelled_by_break";
+        if (session.state() != EvaluationSession.State.CLEANING) {
+            failSession(server, data, session, messageKey);
+        } else if (session.branchTransitionPending()) {
+            session.clearBranchTransitionPending();
+            session.setRollbackMessageKey(messageKey);
+            data.changed();
+            EvaluationCloneManager.syncCritical(server, data);
+        }
+        if (session.state() != EvaluationSession.State.CLEANING
+                || !EvaluationCloneManager.isUnpublishedPreparation(session)) {
+            return;
+        }
+        if (isLegacyStagingRejection(session.manifest()) && resumeCleanup(server, session.id()).resumed() == 0) {
+            return;
+        }
+        EvaluationCloneManager.INSTANCE.finishUnpublishedPreparationOnBreak(server, data, session);
+        if (session.state() == EvaluationSession.State.ROLLING_BACK) {
+            rollback(server, data, session, messageKey);
+        }
+    }
+
+    /** Older versions saved a source validation rejection as an unexpected failure while draining staging IO. */
+    private static boolean isLegacyStagingRejection(EvaluationManifest manifest) {
+        CleanupRecovery recovery = manifest.cleanupRecovery();
+        return recovery.canResume() && recovery.failures() == 0
+                && CleanupRecovery.STAGE_DRAIN_IO.equals(recovery.stage())
+                && CleanupRecovery.REASON_UNEXPECTED_FAILURE.equals(recovery.reason())
+                && manifest.chunks().stream().anyMatch(chunk -> chunk.stagingStatus() == EvaluationManifest.StagingStatus.NONE)
+                && manifest.chunks().stream().noneMatch(chunk -> chunk.stagingStatus() == EvaluationManifest.StagingStatus.VERIFIED);
     }
 
     private void tickSession(MinecraftServer server, EvaluationSavedData data, EvaluationSession session) {

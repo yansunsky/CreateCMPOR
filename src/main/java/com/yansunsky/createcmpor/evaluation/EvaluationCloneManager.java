@@ -320,17 +320,32 @@ public final class EvaluationCloneManager {
         if (runtime.operation == Operation.NONE) {
             runtime.chunk = pending.chunkPos();
             runtime.sourceFuture = EvaluationStorageBridge.readSourceRecords(room.level(), pending.chunkPos())
-                    .thenApply(records -> EvaluationStorageBridge.inspectSource(
-                            room.level(), records, runtime.backpackUuids, manifest.roomProjectionBounds()))
-                    .thenCompose(sourceChunk -> runtime.staging.write(sourceChunk.pos(), sourceChunk.tag().copy())
-                            .thenApply(ignored -> sourceChunk));
+                    .thenCompose(records -> {
+                        EvaluationStorageBridge.SourceChunk source;
+                        try {
+                            source = EvaluationStorageBridge.inspectSource(room.level(), records,
+                                    runtime.backpackUuids, manifest.roomProjectionBounds());
+                        } catch (IllegalStateException | EvaluationStorageBridge.UnsupportedContentException rejection) {
+                            VirtualMachineErrors.rethrowIfPresent(rejection);
+                            EvaluationCriticalJournal.rethrowIfPersistenceFailure(rejection);
+                            if (CleanupFutures.containsCancellation(rejection) || CleanupFutures.isIoFailure(rejection)) {
+                                throw rejection;
+                            }
+                            // Source validation can reject the room before this chunk starts writing.
+                            return CompletableFuture.completedFuture(new StagedSource(null, rejection));
+                        }
+                        return runtime.staging.write(source.pos(), source.tag().copy())
+                                .thenApply(ignored -> new StagedSource(source, null));
+                    });
             runtime.operation = Operation.STAGING_WRITE;
             return;
         }
         if (!runtime.sourceFuture.isDone()) {
             return;
         }
-        EvaluationStorageBridge.SourceChunk sourceChunk = runtime.sourceFuture.join();
+        StagedSource staged = runtime.sourceFuture.join();
+        if (staged.rejection() != null) throw staged.rejection();
+        EvaluationStorageBridge.SourceChunk sourceChunk = staged.chunk();
         EvaluationManifest.ChunkRecord record = requireChunk(manifest, sourceChunk.pos());
         record.setHadSourceRecord(true);
         record.setDataVersion(sourceChunk.dataVersion());
@@ -1007,6 +1022,37 @@ public final class EvaluationCloneManager {
         }
     }
 
+    static boolean isUnpublishedPreparation(EvaluationSession session) {
+        EvaluationManifest manifest = session.manifest();
+        return manifest != null && session.id().equals(manifest.sessionId())
+                && !session.hasParallelBranches() && session.branchIndex() == 0 && !session.branchTransitionPending()
+                && !session.factoryInstalled() && !session.cleanTargetOnCancel() && !manifest.targetWriteIntent()
+                && !manifest.ticketsAdded() && !manifest.targetReady()
+                && manifest.railwayRecords().isEmpty() && manifest.backpackUuids().isEmpty()
+                && manifest.chunks().stream().allMatch(chunk ->
+                        chunk.publishStatus() == EvaluationManifest.PublishStatus.NONE && !chunk.hadTargetRecord());
+    }
+
+    void finishUnpublishedPreparationOnBreak(MinecraftServer server, EvaluationSavedData data,
+                                             EvaluationSession session) {
+        if (session.state() != EvaluationSession.State.CLEANING || !isUnpublishedPreparation(session)) return;
+        EvaluationManifest manifest = requireManifest(session);
+        RuntimeState runtime = runtimes.get(session.id());
+        long now = cleanupTick(server);
+        if (!prepareCleanupAttempt(server, data, manifest, runtime, now)) return;
+        try {
+            cleanupProgress(session, session.id(), now).phase(CleanupProgress.Phase.FINALIZE, now);
+            if (runtime != null) runtime.cleanupStage = CleanupRecovery.STAGE_FINALIZE;
+            if (!prepareRuntimeClose(session.id())) return;
+            EvaluationStorageBridge.deleteStaging(server, manifest);
+            finishRollbackCleanup(server, data, session, manifest, now);
+        } catch (RuntimeException exception) {
+            VirtualMachineErrors.rethrowIfPresent(exception);
+            EvaluationCriticalJournal.rethrowIfPersistenceFailure(exception);
+            recordCleanupFailure(server, data, manifest, runtime, now, CleanupRecovery.STAGE_FINALIZE, exception, null);
+        }
+    }
+
     private void tickCleaning(MinecraftServer server, EvaluationSavedData data,
                               EvaluationSession session) {
         if (session.hasParallelBranches()) {
@@ -1109,20 +1155,7 @@ public final class EvaluationCloneManager {
                         session.id(), session.branchIndex(), session.branchCount());
                 return;
             }
-            session.setState(EvaluationSession.State.ROLLING_BACK);
-            data.changed();
-            try {
-                syncCriticalState(server, data);
-            } catch (RuntimeException exception) {
-                VirtualMachineErrors.rethrowIfPresent(exception);
-                session.setState(EvaluationSession.State.CLEANING);
-                data.changed();
-                EvaluationCriticalJournal.rethrowIfPersistenceFailure(exception);
-                throw exception;
-            }
-            closeRuntime(session.id());
-            finishCleanupTarget(session, session.id(), manifest, now);
-            removeCleanupProgress(session.id());
+            finishRollbackCleanup(server, data, session, manifest, now);
         } catch (RuntimeException exception) {
             VirtualMachineErrors.rethrowIfPresent(exception);
             EvaluationCriticalJournal.rethrowIfPersistenceFailure(exception);
@@ -1130,6 +1163,24 @@ public final class EvaluationCloneManager {
             recordCleanupFailure(server, data, manifest, runtime, now,
                     runtime == null ? CleanupRecovery.STAGE_PREPARE : runtime.cleanupStage, exception, null);
         }
+    }
+
+    private void finishRollbackCleanup(MinecraftServer server, EvaluationSavedData data, EvaluationSession session,
+                                       EvaluationManifest manifest, long now) {
+        session.setState(EvaluationSession.State.ROLLING_BACK);
+        data.changed();
+        try {
+            syncCriticalState(server, data);
+        } catch (RuntimeException exception) {
+            VirtualMachineErrors.rethrowIfPresent(exception);
+            session.setState(EvaluationSession.State.CLEANING);
+            data.changed();
+            EvaluationCriticalJournal.rethrowIfPersistenceFailure(exception);
+            throw exception;
+        }
+        closeRuntime(session.id());
+        finishCleanupTarget(session, session.id(), manifest, now);
+        removeCleanupProgress(session.id());
     }
 
     /** One strict idle/delete/verify attempt. Neither successful substeps nor WAIT_IDLE reset its budget. */
@@ -1813,6 +1864,8 @@ public final class EvaluationCloneManager {
         CLEANUP_VERIFY
     }
 
+    private record StagedSource(EvaluationStorageBridge.SourceChunk chunk, RuntimeException rejection) {}
+
     private static final class RuntimeState {
         private final ChunkStorage staging;
         /** 是否拥有 staging 句柄：父会话/独立 runtime=true；并行分支共享父句柄=false。 */
@@ -1834,7 +1887,7 @@ public final class EvaluationCloneManager {
         private final Map<UUID, UUID> backpackUuids = new java.util.concurrent.ConcurrentHashMap<>();
         private Operation operation = Operation.NONE;
         private ChunkPos chunk;
-        private CompletableFuture<EvaluationStorageBridge.SourceChunk> sourceFuture;
+        private CompletableFuture<StagedSource> sourceFuture;
         private CompletableFuture<Optional<CompoundTag>> tagFuture;
         private CompletableFuture<EvaluationStorageBridge.StoredRecords> storedFuture;
         private CompletableFuture<Void> writeFuture;

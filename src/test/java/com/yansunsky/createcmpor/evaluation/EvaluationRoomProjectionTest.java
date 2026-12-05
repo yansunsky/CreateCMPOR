@@ -1,5 +1,6 @@
 package com.yansunsky.createcmpor.evaluation;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.DoubleTag;
 import net.minecraft.nbt.FloatTag;
@@ -39,9 +40,10 @@ public final class EvaluationRoomProjectionTest {
         passengerGroupsRemainWhole();
         ordinaryEntityCompatibility();
         contraptionGeometryMustBeVerifiable();
+        bearingUsesSavedAxisAndBlocks();
         malformedRetainedDataFailsClosed();
         positionEdgesAndLegacyEntityRecords();
-        System.out.println("EvaluationRoomProjectionTest: 13 groups passed (including unprojected negative control)");
+        System.out.println("EvaluationRoomProjectionTest: 14 groups passed (including unprojected negative control)");
     }
 
     private static void boundsMatchScan() {
@@ -295,6 +297,65 @@ public final class EvaluationRoomProjectionTest {
                 new float[]{0, 0, 0, Float.NaN, 1, 1}))));
         reject(() -> projectEntities(list(contraption("create:stationary_contraption", 4, 67, 4,
                 new float[]{1, 0, 0, 0, 1, 1}))));
+    }
+
+    private static void bearingUsesSavedAxisAndBlocks() {
+        // .3 refused both fixed Y bearings with the padded BoundsFront [-9,-1,-9,10,2,10].
+        var room = new EvaluationRoomProjection.Bounds(-15, 0, -15, 31, 46, 31);
+        float[] padded = {-9, -1, -9, 10, 2, 10};
+        var actualBlocks = new java.util.ArrayList<BlockPos>();
+        for (int[] strip : new int[][]{{-1,-1,2,7}, {-1,1,-5,0}, {0,-1,1,7},
+                {0,0,0,1}, {0,1,-5,0}, {1,-1,2,7}}) {
+            for (int z = strip[2]; z <= strip[3]; z++) actualBlocks.add(new BlockPos(strip[0], strip[1], z));
+        }
+        check(actualBlocks.size() == 33, "missing block from the saved bearing");
+        for (int z : new int[]{3, 18}) {
+            CompoundTag bearing = bearing(10, 3, z, "Y", 1, padded, actualBlocks.toArray(BlockPos[]::new));
+            ListTag original = list(bearing);
+            ChunkPos pos = new ChunkPos(0, z >> 4);
+            check(EvaluationRoomProjection.project(pos, chunk(pos, section(0,
+                    new String[]{"minecraft:air"}, new int[4096])), original, Optional.empty(), room)
+                    .entities().equals(original), "room-safe bearing was rejected or changed");
+            CompoundTag belowFloor = bearing(10, 0, z, "Y", 1, padded, actualBlocks.toArray(BlockPos[]::new));
+            reject(() -> EvaluationRoomProjection.project(pos, chunk(pos, section(0,
+                    new String[]{"minecraft:air"}, new int[4096])), list(belowFloor), Optional.empty(), room));
+        }
+        // Extents parallel to the axis do not sweep perpendicular to it, on all three axes.
+        check(projectEntities(list(bearing(0, 68, 4, "X", 4, padded, new BlockPos(8, 0, 0)))).size() == 1,
+                "horizontal X bearing lost on the exact axial face");
+        check(projectEntities(list(bearing(4, 68, 0, "Z", 3, padded, new BlockPos(0, 0, 8)))).size() == 1,
+                "horizontal Z bearing lost on the exact axial face");
+        reject(() -> projectEntities(list(bearing(4, 68, 4, "Y", 1, padded, new BlockPos(4, 0, 0)))));
+        reject(() -> projectEntities(list(bearing(4, 68, 4, "Y", 1, padded, new BlockPos(0, 5, 0)))));
+        reject(() -> projectEntities(list(bearing(9, 68, 4, "Y", 1, padded, BlockPos.ZERO))));
+        check(projectEntities(list(bearing(12, 68, 4, "Y", 1, padded, BlockPos.ZERO))).isEmpty(),
+                "a disjoint outside bearing was cloned");
+        reject(() -> projectEntities(list(bearing(4, 68, 4, "X", 1, padded, BlockPos.ZERO))));
+        reject(() -> projectEntities(list(bearing(4, 68, 4, "Y", 1, padded))));
+        CompoundTag incomplete = bearing(4, 68, 4, "Y", 1, padded, BlockPos.ZERO);
+        incomplete.getCompound("Contraption").getCompound("Blocks").getList("BlockList", Tag.TAG_COMPOUND)
+                .getCompound(0).remove("Pos");
+        reject(() -> projectEntities(list(incomplete)));
+        incomplete.remove("Axis");
+        reject(() -> projectEntities(list(incomplete))); // unproven axis keeps the conservative path
+    }
+
+    private static CompoundTag bearing(int x, int y, int z, String axis, int facing, float[] padded, BlockPos... blocks) {
+        CompoundTag entity = contraption("create:stationary_contraption", x, y, z, padded);
+        entity.putString("Axis", axis);
+        CompoundTag structure = entity.getCompound("Contraption");
+        structure.putString("Type", "create:bearing");
+        structure.putInt("Facing", facing);
+        ListTag positions = new ListTag();
+        for (BlockPos pos : blocks) {
+            CompoundTag block = new CompoundTag();
+            block.putLong("Pos", pos.asLong());
+            positions.add(block);
+        }
+        CompoundTag stored = new CompoundTag();
+        stored.put("BlockList", positions);
+        structure.put("Blocks", stored);
+        return entity;
     }
 
     private static void malformedRetainedDataFailsClosed() {

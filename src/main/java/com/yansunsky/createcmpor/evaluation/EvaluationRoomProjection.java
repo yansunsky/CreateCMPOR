@@ -1,5 +1,7 @@
 package com.yansunsky.createcmpor.evaluation;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NumericTag;
@@ -253,10 +255,61 @@ final class EvaluationRoomProjection {
             // Carriages have multiple assemblies/dimensional anchors; a Pos-only guess is unsafe.
             throw invalid("contraption geometry cannot be verified: " + id);
         }
-        double[] local = numbers(entity.getCompound("Contraption"), "BoundsFront", 6, Tag.TAG_FLOAT);
+        CompoundTag contraption = entity.getCompound("Contraption");
+        double[] local = numbers(contraption, "BoundsFront", 6, Tag.TAG_FLOAT);
         if (local[0] >= local[3] || local[1] >= local[4] || local[2] >= local[5]) {
             throw invalid("contraption bounds are empty or inverted");
         }
+        AABB box = "create:stationary_contraption".equals(id) && "create:bearing".equals(contraption.getString("Type"))
+                && entity.contains("Axis") && contraption.contains("Blocks", Tag.TAG_COMPOUND)
+                ? bearingSweep(entity, contraption, point)
+                : allRotations(local, point, id);
+        boolean contained = box.minX >= bounds.minX && box.maxX <= bounds.maxX + 1.0
+                && box.minY >= bounds.minY && box.maxY <= bounds.maxY + 1.0
+                && box.minZ >= bounds.minZ && box.maxZ <= bounds.maxZ + 1.0;
+        boolean intersects = box.maxX > bounds.minX && box.minX < bounds.maxX + 1.0
+                && box.maxY > bounds.minY && box.minY < bounds.maxY + 1.0
+                && box.maxZ > bounds.minZ && box.minZ < bounds.maxZ + 1.0;
+        if ((inside && !contained) || (!inside && intersects)) {
+            throw invalid("contraption crosses the room boundary or its rotation cannot fit");
+        }
+    }
+
+    /** A bearing turns around local (.5,.5,.5) on its controller axis. BoundsFront already includes
+     * Create's radial collision padding. Use the saved unit blocks to bound every angle of the turn. */
+    private static AABB bearingSweep(CompoundTag entity, CompoundTag bearing, double[] point) {
+        int facing = integer(bearing, "Facing");
+        if (facing < 0 || facing > 5) throw invalid("invalid bearing facing");
+        Direction.Axis axis = Direction.from3DDataValue(facing).getAxis();
+        // The controller's saved axis and the direction of the bearing must describe the same turn.
+        if (!axis.name().equals(entity.getString("Axis"))) {
+            throw invalid("bearing controller and saved rotation axis disagree");
+        }
+        ListTag blocks = compounds(bearing.getCompound("Blocks"), "BlockList");
+        if (blocks.isEmpty()) throw invalid("empty bearing block list");
+        Direction.Axis u = axis == Direction.Axis.X ? Direction.Axis.Y : Direction.Axis.X;
+        Direction.Axis v = axis == Direction.Axis.Z ? Direction.Axis.Y : Direction.Axis.Z;
+        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
+        double radiusSquared = 0;
+        for (Tag entry : blocks) {
+            CompoundTag block = (CompoundTag) entry;
+            if (!block.contains("Pos", Tag.TAG_LONG)) throw invalid("invalid bearing block position");
+            BlockPos pos = BlockPos.of(block.getLong("Pos"));
+            min = Math.min(min, pos.get(axis));
+            max = Math.max(max, pos.get(axis));
+            double du = Math.abs(pos.get(u)) + .5;
+            double dv = Math.abs(pos.get(v)) + .5;
+            radiusSquared = Math.max(radiusSquared, du * du + dv * dv);
+        }
+        double radius = Math.sqrt(radiusSquared);
+        double lo = .5 - radius, hi = .5 + radius;
+        return new AABB(axis == Direction.Axis.X ? min : lo, axis == Direction.Axis.Y ? min : lo,
+                axis == Direction.Axis.Z ? min : lo, axis == Direction.Axis.X ? max + 1.0 : hi,
+                axis == Direction.Axis.Y ? max + 1.0 : hi, axis == Direction.Axis.Z ? max + 1.0 : hi)
+                .move(point[0], point[1], point[2]);
+    }
+
+    private static AABB allRotations(double[] local, double[] point, String id) {
         // Create AbstractContraptionEntity rotates around local (.5,.5,.5). Enclose all rotations,
         // avoiding a live entity, interpolated orientation or incomplete contraption deserialization.
         double x = Math.max(Math.abs(local[0] - .5), Math.abs(local[3] - .5));
@@ -272,17 +325,8 @@ final class EvaluationRoomProjection {
                 || !Double.isFinite(centerY + radius) || !Double.isFinite(centerZ + radius)) {
             throw invalid("non-finite contraption geometry");
         }
-        AABB box = new AABB(centerX - radius, centerY - radius, centerZ - radius,
+        return new AABB(centerX - radius, centerY - radius, centerZ - radius,
                 centerX + radius, centerY + radius, centerZ + radius);
-        boolean contained = box.minX >= bounds.minX && box.maxX <= bounds.maxX + 1.0
-                && box.minY >= bounds.minY && box.maxY <= bounds.maxY + 1.0
-                && box.minZ >= bounds.minZ && box.maxZ <= bounds.maxZ + 1.0;
-        boolean intersects = box.maxX > bounds.minX && box.minX < bounds.maxX + 1.0
-                && box.maxY > bounds.minY && box.minY < bounds.maxY + 1.0
-                && box.maxZ > bounds.minZ && box.minZ < bounds.maxZ + 1.0;
-        if ((inside && !contained) || (!inside && intersects)) {
-            throw invalid("contraption crosses the room boundary or its rotation cannot fit");
-        }
     }
 
     private static Optional<CompoundTag> projectPoi(Optional<CompoundTag> source, ChunkPos pos,

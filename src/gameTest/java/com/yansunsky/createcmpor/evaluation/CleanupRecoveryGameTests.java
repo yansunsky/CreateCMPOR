@@ -467,7 +467,7 @@ public final class CleanupRecoveryGameTests {
         return (Map<UUID, Object>) readField(EvaluationCloneManager.INSTANCE, "runtimes");
     }
 
-    private static Object seedRuntime(UUID id, boolean referencesCleaned) throws ReflectiveOperationException {
+    static Object seedRuntime(UUID id, boolean referencesCleaned) throws ReflectiveOperationException {
         Class<?> type = Class.forName(EvaluationCloneManager.class.getName() + "$RuntimeState");
         Constructor<?> constructor = type.getDeclaredConstructor(ChunkStorage.class, boolean.class);
         constructor.setAccessible(true);
@@ -485,7 +485,7 @@ public final class CleanupRecoveryGameTests {
         return field.get(owner);
     }
 
-    private static void writeField(Object owner, String name, Object value) throws ReflectiveOperationException {
+    static void writeField(Object owner, String name, Object value) throws ReflectiveOperationException {
         Field field = owner.getClass().getDeclaredField(name);
         field.setAccessible(true);
         field.set(owner, value);

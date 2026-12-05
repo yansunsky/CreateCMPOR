@@ -50,7 +50,7 @@ final class CleanupFutures {
         return false;
     }
 
-    private static boolean containsCancellation(Throwable failure) {
+    static boolean containsCancellation(Throwable failure) {
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
             if (cause instanceof CancellationException) return true;

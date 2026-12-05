@@ -1,6 +1,9 @@
 package com.yansunsky.createcmpor.evaluation;
 
 import com.mojang.authlib.GameProfile;
+import com.simibubi.create.AllBlocks;
+import com.simibubi.create.content.contraptions.bearing.MechanicalBearingBlockEntity;
+import com.yansunsky.createcmpor.CreateCMPOR;
 import com.yansunsky.createcmpor.block.EvaluatorBlockEntity;
 import com.yansunsky.createcmpor.block.FactoryBlockEntity;
 import com.yansunsky.createcmpor.block.ParallelInputBlockEntity;
@@ -27,11 +30,13 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DirectionalBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -44,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 @GameTestHolder("createcmpor")
 @PrefixGameTestTemplate(false)
@@ -152,6 +158,157 @@ public final class PortlessSolidificationGameTests {
         helper.succeed();
     }
 
+    @GameTest(template = TEMPLATE, batch = "preparation_recovery", timeoutTicks = 12000)
+    public static void room_safe_bearing_evaluates_and_solidifies(GameTestHelper helper) throws Exception {
+        var fixture = fixture(helper, 11, 9);
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(MACHINE);
+        placeBearing(helper, fixture.room(), 4, true);
+        var session = startEvaluation(helper, fixture, pos);
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertValueEqual(session.state(), EvaluationSession.State.EVALUATING,
+                        "wall-safe bearing must pass cold inspection and enter sampling"))
+                .thenWaitUntil(() -> {
+                    helper.assertBlockPresent(ModBlocks.FACTORY.get(), MACHINE);
+                    var factory = (FactoryBlockEntity) level.getBlockEntity(pos);
+                    helper.assertValueEqual(factory.getRoomCode(), fixture.room().code(), "evaluated factory room ID");
+                    helper.assertTrue(factory.isInstalled() && factory.hasRestoreData(), "factory retains undo data");
+                    helper.assertTrue(!EvaluationManager.INSTANCE.isRoomLocked(level.getServer(), fixture.room().code()),
+                            "successful factory must release the evaluation room lock");
+                })
+                .thenSucceed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "preparation_recovery", timeoutTicks = 4500)
+    public static void crossing_bearing_rejection_rolls_back(GameTestHelper helper) throws Exception {
+        var fixture = fixture(helper, 11, 9);
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(MACHINE);
+        placeBearing(helper, fixture.room(), 1, false);
+        var originalState = level.getBlockState(pos);
+        var originalNbt = level.getBlockEntity(pos).saveWithFullMetadata(level.registryAccess());
+        var session = startEvaluation(helper, fixture, pos);
+
+        helper.startSequence()
+                .thenWaitUntil(() -> helper.assertValueEqual(session.state(), EvaluationSession.State.STAGING_SOURCE,
+                        "test must reach cold source inspection"))
+                .thenWaitUntil(() -> {
+                    var manifest = session.manifest();
+                    helper.assertTrue(!manifest.cleanupRecovery().blocked(), "source rejection froze cleanup");
+                    helper.assertTrue(!manifest.targetWriteIntent(), "a wall-crossing bearing must not publish");
+                    assertRestoredMachine(helper, level, pos, originalState, originalNbt);
+                    helper.assertValueEqual(session.rollbackMessageKey(), "message.createcmpor.evaluation.clone_failed",
+                            "rollback reports source validation failure");
+                })
+                // GameTest can advance thousands of ticks while the real disk worker is still writing.
+                .thenExecute(() -> EvaluationStorageBridge.chunkStorage(level).flushWorker())
+                .thenWaitUntil(() -> helper.assertTrue(
+                        !EvaluationManager.INSTANCE.isRoomLocked(level.getServer(), fixture.room().code()),
+                        "rejected evaluation must release the room lock"))
+                .thenSucceed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "preparation_recovery", timeoutTicks = 3000)
+    public static void mining_legacy_stalled_evaluator_restores_in_same_tick(GameTestHelper helper) throws Exception {
+        var fixture = fixture(helper, 11);
+        var room = fixture.room();
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var pos = helper.absolutePos(MACHINE);
+        room.level().setBlockAndUpdate(room.inside(), ModBlocks.OUTPUT.get().defaultBlockState());
+        level.getBlockEntity(pos).getPersistentData().putString("fixture", "preparation rollback metadata");
+        var originalState = level.getBlockState(pos);
+        var originalNbt = level.getBlockEntity(pos).saveWithFullMetadata(level.registryAccess());
+        var session = startEvaluation(helper, fixture, pos);
+        var data = EvaluationSavedData.get(server);
+        var manifest = EvaluationManifest.create(session.id(), room.code(), room.level().dimension(),
+                CreateCMPOR.EVAL_WORLD, level.getGameTime(), List.of(new ChunkPos(room.inside())), new AABB(room.inside()));
+        manifest.cleanupRecovery().blockUnexpected(CleanupRecovery.STAGE_DRAIN_IO,
+                CleanupRecovery.REASON_UNEXPECTED_FAILURE);
+        session.setManifest(manifest);
+        session.setState(EvaluationSession.State.CLEANING);
+        EvaluationManager.INSTANCE.markEvaluatorPhase4(server, session);
+        data.changed();
+        EvaluationCloneManager.syncCritical(server, data);
+        var saved = EvaluationCriticalJournal.read(server).sessions().stream()
+                .filter(candidate -> session.id().equals(candidate.id())).findFirst().orElseThrow();
+        helper.assertTrue(saved.manifest().cleanupRecovery().blocked(), "the old failure is persisted in the journal");
+
+        var evaluatorState = level.getBlockState(pos);
+        var stranger = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "cmpor_stranger"));
+        helper.assertTrue(NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(level, pos, evaluatorState, stranger)).isCanceled(),
+                "a stranger cannot mine the evaluator");
+        helper.assertTrue(manifest.cleanupRecovery().blocked(), "the stranger resumed the blocked transaction");
+
+        manifest.setTargetWriteIntent(true);
+        helper.assertTrue(NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(level, pos, evaluatorState, fixture.player())).isCanceled(),
+                "the evaluator's break is intercepted");
+        helper.assertBlockPresent(ModBlocks.EVALUATOR.get(), MACHINE);
+        helper.assertTrue(manifest.cleanupRecovery().blocked(), "break resumed a transaction with target write intent");
+        manifest.setTargetWriteIntent(false);
+        data.changed();
+        EvaluationCloneManager.syncCritical(server, data);
+
+        var runtime = CleanupRecoveryGameTests.seedRuntime(session.id(), false);
+        var pendingRead = new CompletableFuture<>();
+        CleanupRecoveryGameTests.writeField(runtime, "sourceFuture", pendingRead);
+        try {
+            helper.assertTrue(NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(level, pos, evaluatorState, fixture.player())).isCanceled(),
+                    "a break with pending staging IO is intercepted");
+            helper.assertBlockPresent(ModBlocks.EVALUATOR.get(), MACHINE);
+            helper.assertTrue(manifest.cleanupRecovery().blocked() && !pendingRead.isDone(),
+                    "break must keep the blocked recovery and its unresolved read");
+        } finally {
+            pendingRead.complete(null);
+        }
+
+        helper.assertTrue(NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(level, pos, evaluatorState, fixture.player())).isCanceled(),
+                "the normal block removal must be cancelled");
+        assertRestoredMachine(helper, level, pos, originalState, originalNbt);
+        helper.assertValueEqual(session.state(), EvaluationSession.State.ROLLING_BACK, "immediate rollback state");
+        helper.assertTrue(EvaluationManager.INSTANCE.isRoomLocked(server, room.code()),
+                "keep the room lock while the restored machine is being saved");
+        EvaluationStorageBridge.chunkStorage(level).flushWorker();
+        helper.succeedWhen(() -> helper.assertTrue(!EvaluationManager.INSTANCE.isRoomLocked(server, room.code()),
+                "the restored machine's save must release the room lock"));
+    }
+
+    private static EvaluationSession startEvaluation(GameTestHelper helper, Fixture fixture, BlockPos pos) {
+        var level = helper.getLevel();
+        helper.assertValueEqual(click(level, pos, fixture.player(), ModItems.LAUNCHER_STICK.get()),
+                ItemInteractionResult.CONSUME, "the bound machine consumed the launcher click");
+        helper.assertBlockPresent(ModBlocks.EVALUATOR.get(), MACHINE);
+        return EvaluationManager.INSTANCE.sessionByRoom(level.getServer(), fixture.room().code()).orElseThrow();
+    }
+
+    private static void placeBearing(GameTestHelper helper, Room room, int distanceFromWall, boolean fits) {
+        var bearingPos = room.inside().offset(4, 0, distanceFromWall);
+        room.level().setBlockAndUpdate(room.inside(), ModBlocks.OUTPUT.get().defaultBlockState());
+        room.level().setBlockAndUpdate(bearingPos, AllBlocks.MECHANICAL_BEARING.getDefaultState()
+                .setValue(DirectionalBlock.FACING, Direction.UP));
+        var arm = bearingPos.above();
+        for (int x = 0; x < 4; x++) {
+            room.level().setBlockAndUpdate(arm.east(x), Blocks.SLIME_BLOCK.defaultBlockState());
+        }
+        var bearing = (MechanicalBearingBlockEntity) room.level().getBlockEntity(bearingPos);
+        bearing.assemble();
+        var moved = bearing.getMovedContraption();
+        helper.assertTrue(bearing.isRunning() && moved != null, "Create must assemble a bearing entity");
+        helper.assertValueEqual(moved.getContraption().getBlocks().size(), 4, "the arm has four blocks");
+        double northEdge = moved.getZ() + 0.5 - Math.hypot(3.5, 0.5);
+        helper.assertValueEqual(northEdge >= room.outerBounds().minZ, fits, "expected sweep at the room's north wall");
+    }
+
+    private static void assertRestoredMachine(GameTestHelper helper, ServerLevel level, BlockPos pos,
+                                              net.minecraft.world.level.block.state.BlockState originalState,
+                                              CompoundTag originalNbt) {
+        helper.assertValueEqual(level.getBlockState(pos), originalState, "original block restored at the machine position");
+        var restored = level.getBlockEntity(pos);
+        helper.assertTrue(restored != null, "restored machine must have its block entity");
+        helper.assertValueEqual(restored.saveWithFullMetadata(level.registryAccess()), originalNbt, "original machine NBT");
+    }
+
     private static void assertPortStartsEvaluation(GameTestHelper helper, Block port, boolean farParallel)
             throws Exception {
         var fixture = fixture(helper, farParallel ? 21 : 3);
@@ -241,13 +398,17 @@ public final class PortlessSolidificationGameTests {
 
     // GameTest has the CM runtime mod but not main's compileOnly CM API; reflect only in fixture setup.
     private static Fixture fixture(GameTestHelper helper, int width) throws ReflectiveOperationException {
+        return fixture(helper, width, 3);
+    }
+
+    private static Fixture fixture(GameTestHelper helper, int width, int depth) throws ReflectiveOperationException {
         var level = helper.getLevel();
         helper.assertTrue(level.getServer() instanceof GameTestServer, "CM fixtures require an isolated GameTestServer");
         var player = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "cmpor_test"));
         var templateType = Class.forName("dev.compactmods.machines.api.room.template.RoomTemplate");
         var builder = templateType.getMethod("builder").invoke(null);
         var builderType = builder.getClass();
-        builderType.getMethod("withInternalSize", int.class, int.class, int.class).invoke(builder, width, 3, 4);
+        builderType.getMethod("withInternalSize", int.class, int.class, int.class).invoke(builder, width, depth, 4);
         builderType.getMethod("withFloor", net.minecraft.world.level.block.state.BlockState.class)
                 .invoke(builder, Blocks.STONE.defaultBlockState());
         var template = builderType.getMethod("build").invoke(builder);
@@ -256,10 +417,12 @@ public final class PortlessSolidificationGameTests {
         var room = newRoom.invoke(null, player.server, template, player.getUUID());
         var roomType = newRoom.getReturnType();
         var boundaries = roomType.getMethod("boundaries");
-        var inner = (AABB) boundaries.getReturnType().getMethod("innerBounds").invoke(boundaries.invoke(room));
+        var roomBounds = boundaries.invoke(room);
+        var inner = (AABB) boundaries.getReturnType().getMethod("innerBounds").invoke(roomBounds);
+        var outer = (AABB) boundaries.getReturnType().getMethod("outerBounds").invoke(roomBounds);
         var fixtureRoom = new Room((ServerLevel) roomType.getMethod("level").invoke(room),
                 (String) roomType.getMethod("code").invoke(room),
-                BlockPos.containing(inner.minX, inner.minY + 1, inner.minZ));
+                BlockPos.containing(inner.minX, inner.minY + 1, inner.minZ), outer);
 
         var machineId = ResourceLocation.fromNamespaceAndPath("compactmachines", "machine");
         var pos = helper.absolutePos(MACHINE);
@@ -277,5 +440,5 @@ public final class PortlessSolidificationGameTests {
 
     private record Fixture(ServerPlayer player, Room room) { }
 
-    private record Room(ServerLevel level, String code, BlockPos inside) { }
+    private record Room(ServerLevel level, String code, BlockPos inside, AABB outerBounds) { }
 }

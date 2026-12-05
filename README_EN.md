@@ -4,9 +4,13 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.25**
+> Current version: **0.5.26**
 
-## Recent changes (0.5.25)
+## Recent changes (0.5.26)
+
+- Fixed false out-of-bounds checks for bearings that fit inside the room and evaluations getting stuck during preparation. Owners and administrators can break eligible stuck evaluator blocks to restore the original compact machine in place immediately.
+
+## 0.5.25
 
 - Added five selectable preview detail tiers with a rebindable Insert cycle, and fixed factory previews disappearing after a factory is broken and placed again.
 
