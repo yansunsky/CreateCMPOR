@@ -4,9 +4,13 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.26**
+> Current version: **0.5.27**
 
-## Recent changes (0.5.26)
+## Recent changes (0.5.27)
+
+- Fixed factory block and item previews to display the Blaze Burner core, regular flame, and superheated flame.
+
+## 0.5.26
 
 - Fixed false out-of-bounds checks for bearings that fit inside the room and evaluations getting stuck during preparation. Owners and administrators can break eligible stuck evaluator blocks to restore the original compact machine in place immediately.
 

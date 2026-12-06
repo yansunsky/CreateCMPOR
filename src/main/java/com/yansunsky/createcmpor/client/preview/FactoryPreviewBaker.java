@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntityVisual;
+import com.simibubi.create.content.processing.burner.BlazeBurnerBlock;
 import com.simibubi.create.foundation.blockEntity.IMultiBlockEntityContainer;
 import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
 import com.simibubi.create.foundation.virtualWorld.VirtualRenderWorld;
@@ -82,6 +83,7 @@ public final class FactoryPreviewBaker {
         private final List<RenderType> renderTypes = RenderType.chunkBufferLayers();
         private final LayerBuilder[] builders = new LayerBuilder[renderTypes.size()];
         private final Map<RenderType, SuperByteBuffer> layers = new LinkedHashMap<>();
+        private final List<PreviewBlazeBurner> blazeBurners = new ArrayList<>();
         private int cursor;
         private boolean worldReady;
         private int finishLayer;
@@ -199,6 +201,12 @@ public final class FactoryPreviewBaker {
             PreviewDynamicParts.Rotation rotation = PreviewDynamicParts.resolve(state);
             if (rotation != null && rotation.replacesStatic() && snapshot.isMoving(linear)) return;
             position(linear);
+            if (state.getBlock() instanceof BlazeBurnerBlock) {
+                PreviewBlazeBurner burner = PreviewBlazeBurner.capture(world, pos, state);
+                if (burner != null) {
+                    blazeBurners.add(burner);
+                }
+            }
             BakedModel model = dispatcher.getBlockModel(state);
             if (model == missingModel) {
                 skipped++;
@@ -241,8 +249,9 @@ public final class FactoryPreviewBaker {
                         detail.name() + " ", snapshot.width(), snapshot.height(), snapshot.depth(),
                         layers.size(), proxies, skipped, snapshot.nonAirCount(), quads, slices);
             }
-            if (!layers.isEmpty() || !dynamicCells.isEmpty() || !entityScene.isEmpty()) {
-                result = new PreviewBaked(snapshot, PreviewBaked.contentHash(snapshot), layers, dynamicCells, entityScene);
+            if (!layers.isEmpty() || !dynamicCells.isEmpty() || !blazeBurners.isEmpty() || !entityScene.isEmpty()) {
+                result = new PreviewBaked(snapshot, PreviewBaked.contentHash(snapshot), layers, dynamicCells,
+                        blazeBurners, entityScene);
             }
         }
 

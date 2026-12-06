@@ -5,6 +5,7 @@ import com.yansunsky.createcmpor.CreateCMPOR;
 import com.yansunsky.createcmpor.preview.PreviewSnapshot;
 import net.createmod.catnip.animation.AnimationTickHolder;
 import net.createmod.catnip.render.SuperByteBuffer;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.Direction;
@@ -107,6 +108,12 @@ public final class PreviewRender {
             }
             if (baked.hasDynamicCells()) {
                 renderDynamicCells(ms, buffers, packedLight, baked.dynamicCells());
+            }
+            if (!baked.blazeBurners().isEmpty()) {
+                var level = Minecraft.getInstance().level;
+                for (PreviewBlazeBurner burner : baked.blazeBurners()) {
+                    burner.render(ms, buffers, level);
+                }
             }
             // v4 实体：与方块同一个姿态（1/N 缩放 + 居中 + 底部对齐），故坐标直接用快照局部格坐标。
             // 逐只 try/catch(Throwable) 在 PreviewEntityScene 内部完成——dispatcher.render 会把
