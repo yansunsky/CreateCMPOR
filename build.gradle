@@ -93,6 +93,7 @@ if (providers.gradleProperty('riskValidation').isPresent()) {
         }
     }
     configurations.gameTestImplementation.extendsFrom configurations.implementation
+    configurations.gameTestCompileOnly.extendsFrom configurations.compileOnly
     configurations.gameTestRuntimeOnly.extendsFrom configurations.runtimeOnly
     neoForge.addModdingDependenciesTo(sourceSets.gameTest)
     neoForge.mods.getByName(project.mod_id).sourceSet(sourceSets.gameTest)

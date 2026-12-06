@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.simibubi.create.content.kinetics.base.KineticBlockEntityVisual;
+import com.simibubi.create.content.kinetics.steamEngine.SteamEngineBlock;
 import com.simibubi.create.content.processing.burner.BlazeBurnerBlock;
 import com.simibubi.create.foundation.blockEntity.IMultiBlockEntityContainer;
 import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
@@ -83,6 +84,7 @@ public final class FactoryPreviewBaker {
         private final List<RenderType> renderTypes = RenderType.chunkBufferLayers();
         private final LayerBuilder[] builders = new LayerBuilder[renderTypes.size()];
         private final Map<RenderType, SuperByteBuffer> layers = new LinkedHashMap<>();
+        private final List<PreviewSteamEngine> steamEngines = new ArrayList<>();
         private final List<PreviewBlazeBurner> blazeBurners = new ArrayList<>();
         private int cursor;
         private boolean worldReady;
@@ -201,6 +203,12 @@ public final class FactoryPreviewBaker {
             PreviewDynamicParts.Rotation rotation = PreviewDynamicParts.resolve(state);
             if (rotation != null && rotation.replacesStatic() && snapshot.isMoving(linear)) return;
             position(linear);
+            if (state.getBlock() instanceof SteamEngineBlock) {
+                PreviewSteamEngine engine = PreviewSteamEngine.capture(world, snapshot, pos, state, speedScale(snapshot));
+                if (engine != null) {
+                    steamEngines.add(engine);
+                }
+            }
             if (state.getBlock() instanceof BlazeBurnerBlock) {
                 PreviewBlazeBurner burner = PreviewBlazeBurner.capture(world, pos, state);
                 if (burner != null) {
@@ -249,9 +257,10 @@ public final class FactoryPreviewBaker {
                         detail.name() + " ", snapshot.width(), snapshot.height(), snapshot.depth(),
                         layers.size(), proxies, skipped, snapshot.nonAirCount(), quads, slices);
             }
-            if (!layers.isEmpty() || !dynamicCells.isEmpty() || !blazeBurners.isEmpty() || !entityScene.isEmpty()) {
+            if (!layers.isEmpty() || !dynamicCells.isEmpty() || !steamEngines.isEmpty()
+                    || !blazeBurners.isEmpty() || !entityScene.isEmpty()) {
                 result = new PreviewBaked(snapshot, PreviewBaked.contentHash(snapshot), layers, dynamicCells,
-                        blazeBurners, entityScene);
+                        steamEngines, blazeBurners, entityScene);
             }
         }
 

@@ -3,9 +3,14 @@ package com.yansunsky.createcmpor.evaluation;
 import com.mojang.authlib.GameProfile;
 import com.simibubi.create.AllBlocks;
 import com.simibubi.create.content.contraptions.bearing.MechanicalBearingBlockEntity;
+import com.simibubi.create.content.processing.burner.BlazeBurnerBlock;
+import com.simibubi.create.content.processing.burner.BlazeBurnerBlock.HeatLevel;
+import com.simibubi.create.content.processing.burner.BlazeBurnerBlockEntity;
+import com.simibubi.create.content.processing.burner.BlazeBurnerBlockEntity.FuelType;
 import com.yansunsky.createcmpor.CreateCMPOR;
 import com.yansunsky.createcmpor.block.EvaluatorBlockEntity;
 import com.yansunsky.createcmpor.block.FactoryBlockEntity;
+import com.yansunsky.createcmpor.block.OutputBlockEntity;
 import com.yansunsky.createcmpor.block.ParallelInputBlockEntity;
 import com.yansunsky.createcmpor.init.ModBlocks;
 import com.yansunsky.createcmpor.init.ModItems;
@@ -156,6 +161,116 @@ public final class PortlessSolidificationGameTests {
             cancelEvaluator(level, pos, fixture.player());
         }
         helper.succeed();
+    }
+
+    @GameTest(template = TEMPLATE, batch = "purification_heat", timeoutTicks = 12000)
+    public static void purification_clears_only_replica_heat_and_installs_a_nonzero_rate(GameTestHelper helper)
+            throws Exception {
+        assertCopiedHeat(helper, true, false);
+    }
+
+    @GameTest(template = TEMPLATE, batch = "purification_heat", timeoutTicks = 12000)
+    public static void regular_launcher_preserves_replica_heat(GameTestHelper helper) throws Exception {
+        assertCopiedHeat(helper, false, false);
+    }
+
+    @GameTest(template = TEMPLATE, batch = "purification_heat", timeoutTicks = 12000)
+    public static void purification_fallback_preserves_heat_in_moving_rooms(GameTestHelper helper) throws Exception {
+        assertCopiedHeat(helper, true, true);
+    }
+
+    private static void assertCopiedHeat(GameTestHelper helper, boolean purified, boolean moving) throws Exception {
+        var fixture = fixture(helper, 11, 9);
+        var room = fixture.room();
+        var server = helper.getLevel().getServer();
+        var port = room.inside();
+        if (moving) {
+            placeBearing(helper, room, 4, true);
+        } else {
+            room.level().setBlockAndUpdate(port, ModBlocks.OUTPUT.get().defaultBlockState());
+        }
+        var normal = port.east(1);
+        var special = port.east(2);
+        var creative = port.east(3);
+        var cold = port.east(4);
+        var empty = port.east(5);
+        placeBurner(room.level(), normal, HeatLevel.KINDLED, FuelType.NORMAL, 16000, false);
+        placeBurner(room.level(), special, HeatLevel.SEETHING, FuelType.SPECIAL, 16000, false);
+        placeBurner(room.level(), creative, HeatLevel.SEETHING, FuelType.NONE, 0, true);
+        placeBurner(room.level(), cold, HeatLevel.SMOULDERING, FuelType.NONE, 0, false);
+        placeBurner(room.level(), empty, HeatLevel.NONE, FuelType.NONE, 0, false);
+
+        Item launcher = purified ? ModItems.PURIFICATION_STICK.get() : ModItems.LAUNCHER_STICK.get();
+        helper.assertValueEqual(click(helper.getLevel(), helper.absolutePos(MACHINE), fixture.player(), launcher),
+                ItemInteractionResult.CONSUME, "the real machine accepts the launcher");
+        var session = EvaluationManager.INSTANCE.sessionByRoom(server, room.code()).orElseThrow();
+        boolean shouldClear = purified && !moving;
+        helper.onEachTick(() -> {
+            if (session.state() == EvaluationSession.State.EVALUATING && helper.getTick() % 20 == 0) {
+                var replica = server.getLevel(session.manifest().targetDimension());
+                if (replica.getBlockEntity(port) instanceof OutputBlockEntity output) {
+                    output.getItemHandler().insertItem(0, new ItemStack(Items.COPPER_INGOT), false);
+                }
+            }
+        });
+        helper.startSequence().thenWaitUntil(() -> {
+            helper.assertValueEqual(session.state(), EvaluationSession.State.PUBLISHED,
+                    "replica is published before sampling begins");
+            var replica = server.getLevel(session.manifest().targetDimension());
+            assertBurner(helper, replica, normal, shouldClear ? HeatLevel.SMOULDERING : HeatLevel.KINDLED,
+                    shouldClear ? FuelType.NONE : FuelType.NORMAL, false);
+            assertBurner(helper, replica, special, shouldClear ? HeatLevel.SMOULDERING : HeatLevel.SEETHING,
+                    shouldClear ? FuelType.NONE : FuelType.SPECIAL, false);
+            assertBurner(helper, replica, creative, shouldClear ? HeatLevel.SMOULDERING : HeatLevel.SEETHING,
+                    FuelType.NONE, !shouldClear);
+            assertBurner(helper, replica, cold, HeatLevel.SMOULDERING, FuelType.NONE, false);
+            assertBurner(helper, replica, empty, HeatLevel.NONE, FuelType.NONE, false);
+        }).thenWaitUntil(() -> {
+            helper.assertBlockPresent(ModBlocks.FACTORY.get(), MACHINE);
+            var factory = (FactoryBlockEntity) helper.getLevel().getBlockEntity(helper.absolutePos(MACHINE));
+            var save = factory.saveWithoutMetadata(helper.getLevel().registryAccess());
+            var mode = save.getList("modes", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+            if (shouldClear) {
+                helper.assertValueEqual(mode.getString("verdict"), "RATE", "AUTO chooses RATE with empty S0");
+                var rates = mode.getCompound("output_item_rates");
+                helper.assertTrue(rates.getAllKeys().stream().anyMatch(key -> Math.abs(rates.getDouble(key) - 0.05) < 0.001),
+                        "one copper ingot per second must be retained in the installed rate");
+            }
+            assertBurner(helper, room.level(), normal, HeatLevel.KINDLED, FuelType.NORMAL, false);
+            assertBurner(helper, room.level(), special, HeatLevel.SEETHING, FuelType.SPECIAL, false);
+            assertBurner(helper, room.level(), creative, HeatLevel.SEETHING, FuelType.NONE, true);
+        }).thenSucceed();
+    }
+
+    private static void placeBurner(ServerLevel level, BlockPos pos, HeatLevel heat, FuelType fuel,
+                                    int remaining, boolean creative) {
+        level.setBlockAndUpdate(pos, AllBlocks.BLAZE_BURNER.getDefaultState().setValue(BlazeBurnerBlock.HEAT_LEVEL, heat));
+        if (heat == HeatLevel.NONE) {
+            return;
+        }
+        var burner = (BlazeBurnerBlockEntity) level.getBlockEntity(pos);
+        CompoundTag tag = burner.saveWithoutMetadata(level.registryAccess());
+        tag.putInt("fuelLevel", fuel.ordinal());
+        tag.putInt("burnTimeRemaining", remaining);
+        tag.putBoolean("isCreative", creative);
+        burner.loadWithComponents(tag, level.registryAccess());
+        burner.setChanged();
+    }
+
+    private static void assertBurner(GameTestHelper helper, ServerLevel level, BlockPos pos, HeatLevel heat,
+                                     FuelType fuel, boolean creative) {
+        var state = level.getBlockState(pos);
+        helper.assertTrue(AllBlocks.BLAZE_BURNER.has(state), "burner was copied at " + pos);
+        helper.assertValueEqual(state.getValue(BlazeBurnerBlock.HEAT_LEVEL), heat, "burner block heat at " + pos);
+        if (heat == HeatLevel.NONE) {
+            helper.assertTrue(level.getBlockEntity(pos) == null, "empty burner has no block entity");
+            return;
+        }
+        helper.assertTrue(level.getBlockEntity(pos) instanceof BlazeBurnerBlockEntity, "burner block entity at " + pos);
+        var burner = (BlazeBurnerBlockEntity) level.getBlockEntity(pos);
+        helper.assertValueEqual(burner.getActiveFuel(), fuel, "burner active fuel at " + pos);
+        helper.assertValueEqual(burner.getRemainingBurnTime() > 0, fuel != FuelType.NONE, "burner remaining ticks at " + pos);
+        helper.assertValueEqual(burner.isCreative(), creative, "burner creative flag at " + pos);
     }
 
     @GameTest(template = TEMPLATE, batch = "preparation_recovery", timeoutTicks = 12000)
@@ -396,7 +511,6 @@ public final class PortlessSolidificationGameTests {
         }
     }
 
-    // GameTest has the CM runtime mod but not main's compileOnly CM API; reflect only in fixture setup.
     private static Fixture fixture(GameTestHelper helper, int width) throws ReflectiveOperationException {
         return fixture(helper, width, 3);
     }

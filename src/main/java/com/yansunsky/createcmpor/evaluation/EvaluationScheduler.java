@@ -831,7 +831,7 @@ final class EvaluationScheduler {
             notifyOwner(server, session, Component.translatable(
                     "message.createcmpor.evaluation.purified", stats.summary()));
         } else {
-            // 清完了、S0 却还非空：说明有"清不掉的残余物"（典型是烈焰人燃烧室余热）
+            // 净化后的 S0 仍要以实际采样为准；残余物进入完整三扫描。
             notifyOwner(server, session, Component.translatable(
                     "message.createcmpor.evaluation.purification_fallback_leftover", s0LeftoverSummary(s0)));
             CreateCMPOR.LOGGER.warn("评估会话 {} 净化后 S0 仍非空（退回完整三扫描）：{}",

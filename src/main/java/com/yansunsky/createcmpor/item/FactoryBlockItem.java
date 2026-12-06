@@ -2,6 +2,7 @@ package com.yansunsky.createcmpor.item;
 
 import com.yansunsky.createcmpor.CreateCMPOR;
 import com.yansunsky.createcmpor.evaluation.ItemIdentity;
+import com.yansunsky.createcmpor.util.FactoryTooltipRates;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.screens.Screen;
@@ -176,9 +177,9 @@ public class FactoryBlockItem extends BlockItem {
         }
         MutableComponent line = Component.literal(indent).append(
                 Component.translatable("createcmpor.tooltip.factory.burn_rate",
-                        Component.literal(String.format(java.util.Locale.ROOT, "%.2f/s", normalBurn))
+                        Component.literal(FactoryTooltipRates.format(normalBurn) + "/s")
                                 .withStyle(ChatFormatting.GOLD),
-                        Component.literal(String.format(java.util.Locale.ROOT, "%.2f/s", superBurn))
+                        Component.literal(FactoryTooltipRates.format(superBurn) + "/s")
                                 .withStyle(ChatFormatting.AQUA)));
         tooltip.add(line);
     }
@@ -273,7 +274,7 @@ public class FactoryBlockItem extends BlockItem {
         CompoundTag map = mode.getCompound(nbtKey);
         for (String signature : map.getAllKeys()) {
             boolean positive = replay
-                    ? RateView.average(map.getIntArray(signature)) > 0
+                    ? FactoryTooltipRates.average(map.getIntArray(signature)) > 0
                     : map.getDouble(signature) > 0;
             if (positive) {
                 names.add(RateView.displayName(signature));
@@ -332,10 +333,10 @@ public class FactoryBlockItem extends BlockItem {
                 appendPattern(tooltip, itemKey, prefix + "item_patterns");
                 appendPattern(tooltip, fluidKey, prefix + "fluid_patterns");
                 int[] energyPattern = tag.getIntArray(prefix + "energy_pattern");
-                double energy = average(energyPattern);
+                double energy = FactoryTooltipRates.average(energyPattern);
                 if (energy > 0) {
                     // 能量键只有 1 个参数（%1$s = FE/秒）
-                    add(tooltip, Component.translatable(energyKey, format1(energy))
+                    add(tooltip, Component.translatable(energyKey, FactoryTooltipRates.format(energy))
                             .withStyle(ChatFormatting.AQUA));
                 }
             } else {
@@ -343,7 +344,7 @@ public class FactoryBlockItem extends BlockItem {
                 appendRateMap(tooltip, fluidKey, prefix + "fluid_rates");
                 double energy = tag.getDouble(prefix + "energy_rate") * 20.0;
                 if (energy > 0) {
-                    add(tooltip, Component.translatable(energyKey, format1(energy))
+                    add(tooltip, Component.translatable(energyKey, FactoryTooltipRates.format(energy))
                             .withStyle(ChatFormatting.AQUA));
                 }
             }
@@ -360,7 +361,7 @@ public class FactoryBlockItem extends BlockItem {
                     continue;
                 }
                 // 物品/流体键：%1$s=名称、%2$s=每秒数量（数字）
-                add(tooltip, Component.translatable(key, displayName(idKey), format1(perTick * 20.0))
+                add(tooltip, Component.translatable(key, displayName(idKey), FactoryTooltipRates.format(perTick * 20.0))
                         .withStyle(ChatFormatting.AQUA));
             }
         }
@@ -372,26 +373,13 @@ public class FactoryBlockItem extends BlockItem {
             CompoundTag map = tag.getCompound(nbtKey);
             for (String idKey : map.getAllKeys()) {
                 int[] pattern = map.getIntArray(idKey);
-                double avg = average(pattern);
+                double avg = FactoryTooltipRates.average(pattern);
                 if (avg <= 0) {
                     continue;
                 }
-                add(tooltip, Component.translatable(key, displayName(idKey), format1(avg))
+                add(tooltip, Component.translatable(key, displayName(idKey), FactoryTooltipRates.format(avg))
                         .withStyle(ChatFormatting.AQUA));
             }
-        }
-
-        /** 每秒速率显示：%.2f 数字（占位符只接受数字，不拼单位——单位已写在 lang 串里）。 */
-        private static String format1(double value) {
-            return String.format(java.util.Locale.ROOT, "%.2f", value);
-        }
-
-        private static long average(int[] array) {
-            long sum = 0;
-            for (int v : array) {
-                sum += v;
-            }
-            return array.length == 0 ? 0 : sum / array.length;
         }
 
         /**

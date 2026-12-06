@@ -20,6 +20,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.chunk.storage.ChunkStorage;
 import net.minecraft.world.phys.AABB;
@@ -596,7 +597,7 @@ public final class EvaluationCloneManager {
         EvaluationTicketManager.add(target, manifest);
         manifest.setTicketsAdded(true);
         syncCriticalState(server, data);
-        loadChunksToFull(server, session, target, manifest);
+        loadChunksToFull(session, target, manifest, runtime);
         EvaluationTicketManager.setChunksForced(target, manifest, true);
         runtime.clearOperation();
         branch.setPhase(EvaluationBranch.Phase.PUBLISHED);
@@ -846,7 +847,7 @@ public final class EvaluationCloneManager {
         syncCriticalState(server, data);
         // 主动在主线程把房间 chunk 加载到 FULL：依赖后台 worldgen 调度在空闲维度上很慢，
         // getChunk(requireChunk=true) 会就地驱动 worldgen 直到 chunk 可加载。
-        loadChunksToFull(server, session, target, manifest);
+        loadChunksToFull(session, target, manifest, runtime);
         // 无玩家维度实体不 tick（ServerLevel emptyTime 门控），forced chunk 模拟玩家加载。
         EvaluationTicketManager.setChunksForced(target, manifest, true);
         // 铁路：加载后自动建图 + train 复制注册（车厢实体首次 tick 前完成）
@@ -862,14 +863,30 @@ public final class EvaluationCloneManager {
         notifyOwner(server, session, Component.translatable("message.createcmpor.evaluation.published"));
     }
 
-    private static void loadChunksToFull(MinecraftServer server, EvaluationSession session,
-                                         ServerLevel target, EvaluationManifest manifest) {
+    private static void loadChunksToFull(EvaluationSession session, ServerLevel target,
+                                         EvaluationManifest manifest, RuntimeState runtime) {
+        AABB bounds = manifest.roomBounds();
+        boolean clearHeat = session.purified();
+        if (clearHeat && Config.PURIFICATION_FALLBACK_ON_CONTRAPTION.get()
+                && runtime.rewrittenEntities.values().stream().flatMap(List::stream)
+                        .anyMatch(EvaluationEntityInspector::containsContraption)) {
+            session.markDynamicStructureFound();
+            clearHeat = false;
+        }
+        List<LevelChunk> loaded = new ArrayList<>();
         for (EvaluationManifest.ChunkRecord record : manifest.chunks()) {
             var access = target.getChunkSource().getChunk(
                     record.chunkPos().x, record.chunkPos().z, ChunkStatus.FULL, true);
-            if (access == null) {
+            if (!(access instanceof LevelChunk chunk)) {
                 throw new IllegalStateException("目标 chunk 无法加载到 FULL：" + record.chunkPos());
             }
+            if (clearHeat) {
+                loaded.add(chunk);
+            }
+        }
+        // 复制内容已校验，副本的方块实体还未开始 tick。
+        for (LevelChunk chunk : loaded) {
+            EvaluationBurnerHeat.clear(target, chunk, bounds);
         }
         CreateCMPOR.LOGGER.info("评估会话 {} 的 {} 个房间 chunk 已加载到 FULL，等待 BLOCK_TICKING",
                 session.id(), manifest.chunks().size());

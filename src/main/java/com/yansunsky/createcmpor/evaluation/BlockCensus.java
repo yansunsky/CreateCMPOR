@@ -174,9 +174,7 @@ final class BlockCensus {
     /**
      * 计算「起始态有、终态没有」的方块，并折算成掉落物物品。
      *
-     * <p>只处理<b>整个状态</b>消失的情形（同 id 不同 blockstate 各自独立成键，
-     * 例如 {@code oak_log[axis=x]} 与 {@code [axis=y]} 是两笔），
-     * 这样"旋转/翻转同一种方块"不会被误算成消失。</p>
+     * <p>状态减少先与同种方块、掉落物一致的状态增量抵消，剩余缺口才按原状态折算。</p>
      *
      * <p><b>返回 {@link EvaluationTrace.FlowKey} 而非签名</b>：折算结果直接作为
      * {@code auditRates} / {@code EvaluationReplay.netBalance} 的减法项参与 net 计算，
@@ -193,47 +191,58 @@ final class BlockCensus {
         if (!shouldRun(level)) {
             return Map.of();
         }
-        // 先用签名聚合（展开器只认签名），最后再统一转成 FlowKey
+        // 先匹配完全相同的状态，再处理同种方块间掉落物相同的状态变化。
+        Map<Block, Map<BlockState, Integer>> gainedStates = new HashMap<>();
+        after.counts.forEach((state, count) -> {
+            int gained = count - before.counts.getOrDefault(state, 0);
+            if (gained > 0) {
+                gainedStates.computeIfAbsent(state.getBlock(), block -> new HashMap<>()).put(state, gained);
+            }
+        });
+        Map<Block, Map<Map<String, Long>, Integer>> replacements = new HashMap<>();
         Map<String, Long> bySignature = new HashMap<>();
+        Map<ResourceLocation, Integer> byBlock = new HashMap<>();
         int vanishedStates = 0;
         long vanishedBlocks = 0;
         for (Map.Entry<BlockState, Integer> entry : before.counts.entrySet()) {
             BlockState state = entry.getKey();
-            int beforeCount = entry.getValue();
-            int afterCount = after.counts.getOrDefault(state, 0);
-            int vanished = beforeCount - afterCount;
+            int vanished = entry.getValue() - after.counts.getOrDefault(state, 0);
             if (vanished <= 0) {
+                continue;
+            }
+            Block block = state.getBlock();
+            List<ItemStack> drops = dropsOf(level, state);
+            Map<BlockState, Integer> gains = gainedStates.get(block);
+            if (gains != null) {
+                Map<Map<String, Long>, Integer> equivalents = replacements.computeIfAbsent(block, key -> {
+                    Map<Map<String, Long>, Integer> counts = new HashMap<>();
+                    gains.forEach((gained, count) ->
+                            counts.merge(dropAmounts(dropsOf(level, gained), registries), count, Integer::sum));
+                    return counts;
+                });
+                Map<String, Long> amounts = dropAmounts(drops, registries);
+                int available = equivalents.getOrDefault(amounts, 0);
+                int matched = Math.min(vanished, available);
+                if (matched > 0) {
+                    equivalents.put(amounts, available - matched);
+                    vanished -= matched;
+                }
+            }
+            if (vanished == 0) {
                 continue;
             }
             vanishedStates++;
             vanishedBlocks += vanished;
-            List<ItemStack> drops = dropsOf(level, state);
-            if (drops.isEmpty()) {
-                continue;
-            }
+            byBlock.merge(BuiltInRegistries.BLOCK.getKey(block), vanished, Integer::sum);
             for (ItemStack drop : drops) {
-                if (drop == null || drop.isEmpty()) {
-                    continue;
+                if (drop != null && !drop.isEmpty()) {
+                    long amount = ContainerItemExpander.saturatingMultiply(vanished, drop.getCount());
+                    ContainerItemExpander.addToSnapshot(drop, amount, registries, bySignature);
                 }
-                long amount = ContainerItemExpander.saturatingMultiply(vanished, drop.getCount());
-                if (amount <= 0) {
-                    continue;
-                }
-                ContainerItemExpander.addToSnapshot(drop, amount, registries, bySignature);
             }
         }
-        if (vanishedBlocks <= 0) {
+        if (vanishedBlocks == 0) {
             return Map.of();
-        }
-        // 诊断：消失方块的构成（按方块 id 聚合，取前 8 名）。
-        // 实测排查时这一行能直接回答"到底哪些方块消失了、各消失多少"，
-        // 不必再从 net 反推（0.5.6 首次实测就是因为缺这一行而多绕了一圈）。
-        Map<ResourceLocation, Integer> byBlock = new HashMap<>();
-        for (Map.Entry<BlockState, Integer> entry : before.counts.entrySet()) {
-            int vanished = entry.getValue() - after.counts.getOrDefault(entry.getKey(), 0);
-            if (vanished > 0) {
-                byBlock.merge(BuiltInRegistries.BLOCK.getKey(entry.getKey().getBlock()), vanished, Integer::sum);
-            }
         }
         CreateCMPOR.LOGGER.info("方块点名：消失方块构成 {}", byBlock);
         Map<EvaluationTrace.FlowKey, Long> result = new HashMap<>();
@@ -251,6 +260,16 @@ final class BlockCensus {
     }
 
     /** 取一个方块状态的掉落物（真实 loot table；空工具口径已核实不会因"缺正确工具"返回空）。 */
+    private static Map<String, Long> dropAmounts(List<ItemStack> drops, HolderLookup.Provider registries) {
+        Map<String, Long> amounts = new HashMap<>();
+        for (ItemStack drop : drops) {
+            if (drop != null && !drop.isEmpty()) {
+                amounts.merge(ItemIdentity.of(drop, registries), (long) drop.getCount(), Long::sum);
+            }
+        }
+        return amounts;
+    }
+
     private static List<ItemStack> dropsOf(ServerLevel level, BlockState state) {
         try {
             // 不能传真实坐标：loot 上下文的 ORIGIN 只影响随机序列，不影响原版掉落物种类/数量。

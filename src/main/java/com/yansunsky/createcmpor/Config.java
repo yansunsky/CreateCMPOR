@@ -400,11 +400,10 @@ public class Config {
                 .define("enableInventoryAudit", true);
         SUSPICIOUS_MODS = builder
                 .comment(
-                        "模组级黑名单：该命名空间下的任何方块或实体进入房间即拒绝评估。",
-                        "用于 capability 不可审计的存储模组（AE2/RS 等）——先把模组 ID 填到这里，",
-                        "再按需用 suspiciousBlocks 放行个别方块。",
+                        "模组级黑名单：评估检查命中该命名空间的方块、实体或物品即拒绝评估。",
+                        "用于 capability 不可审计的存储模组（AE2/RS 等）。",
                         "默认空列表：AE2 方块本身已由 ContainerItemExpander 兼容读取，故不再默认拒绝。",
-                        "Mod-level blacklist: any block or entity in this namespace aborts the evaluation.",
+                        "Mod-level blacklist: any checked block, entity or item in this namespace aborts the evaluation.",
                         "For storage mods whose capabilities cannot be audited (AE2/RS, etc.).",
                         "Empty by default: AE2 blocks are already read by the built-in compat layer.")
                 .defineListAllowEmpty("suspiciousMods", List.of(), value -> value instanceof String);

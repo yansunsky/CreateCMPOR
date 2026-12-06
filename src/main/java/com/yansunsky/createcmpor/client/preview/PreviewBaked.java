@@ -37,8 +37,8 @@ import java.util.Map;
  * 因此光照变化不再触发整块重烘。
  */
 public record PreviewBaked(PreviewSnapshot snapshot, long contentHash, Map<RenderType, SuperByteBuffer> layers,
-                           List<PreviewDynamicCell> dynamicCells, List<PreviewBlazeBurner> blazeBurners,
-                           PreviewEntityScene entityScene) {
+                           List<PreviewDynamicCell> dynamicCells, List<PreviewSteamEngine> steamEngines,
+                           List<PreviewBlazeBurner> blazeBurners, PreviewEntityScene entityScene) {
 
     /** FNV-1a 64 位哈希（自己实现，避免依赖任何可能随版本变化的哈希工具）。 */
     private static final long FNV_OFFSET_BASIS = 0xcbf29ce484222325L;
@@ -47,6 +47,7 @@ public record PreviewBaked(PreviewSnapshot snapshot, long contentHash, Map<Rende
     public PreviewBaked {
         layers = Collections.unmodifiableMap(new LinkedHashMap<>(layers));
         dynamicCells = List.copyOf(dynamicCells);
+        steamEngines = List.copyOf(steamEngines);
         blazeBurners = List.copyOf(blazeBurners);
         entityScene = entityScene == null ? PreviewEntityScene.EMPTY : entityScene;
     }

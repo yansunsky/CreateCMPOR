@@ -42,6 +42,21 @@ final class EvaluationEntityInspector {
     private static final Set<String> IN_ROOM_CONTRAPTION_IDS = Set.of(
             "create:contraption", "create:stationary_contraption", "create:gantry_contraption");
 
+    static boolean containsContraption(CompoundTag entity) {
+        String id = entity.getString("id");
+        if (IN_ROOM_CONTRAPTION_IDS.contains(id) || CARRIAGE_CONTRAPTION_ID.equals(id)
+                || entity.contains("Contraption", Tag.TAG_COMPOUND)) {
+            return true;
+        }
+        ListTag passengers = entity.getList("Passengers", Tag.TAG_COMPOUND);
+        for (int i = 0; i < passengers.size(); i++) {
+            if (containsContraption(passengers.getCompound(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * 只做黑名单（方块 palette + 停用演员物品）、不做引用完整性判定的装置 id。
      *

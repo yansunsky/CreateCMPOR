@@ -109,6 +109,13 @@ public final class PreviewRender {
             if (baked.hasDynamicCells()) {
                 renderDynamicCells(ms, buffers, packedLight, baked.dynamicCells());
             }
+            if (!baked.steamEngines().isEmpty()) {
+                float time = AnimationTickHolder.getRenderTime();
+                var solid = buffers.getBuffer(RenderType.solid());
+                for (PreviewSteamEngine engine : baked.steamEngines()) {
+                    engine.render(ms, solid, packedLight, time);
+                }
+            }
             if (!baked.blazeBurners().isEmpty()) {
                 var level = Minecraft.getInstance().level;
                 for (PreviewBlazeBurner burner : baked.blazeBurners()) {

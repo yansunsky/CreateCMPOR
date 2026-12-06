@@ -15,7 +15,7 @@ import java.util.List;
  *
  * <h2>三档语义（对齐旧 CompactMachinesPOR {@code Core.hasSuspiciousBlocks}）</h2>
  * <ul>
- *   <li>{@code suspiciousMods}：<b>命名空间</b>级——该模组的方块与实体都拒绝（用于 capability
+ *   <li>{@code suspiciousMods}：<b>命名空间</b>级——该模组的方块、实体与物品都拒绝（用于 capability
  *       不可审计的存储模组）。</li>
  *   <li>{@code suspiciousBlocks}：精确方块 id。</li>
  *   <li>{@code suspiciousItems}：精确物品 id——覆盖容器槽位、嵌套容器内部、掉落物、contraption 携带物。</li>
@@ -71,7 +71,7 @@ public final class Blacklist {
     }
 
     /**
-     * 物品判定：精确 id（{@code suspiciousItems}）。
+     * 物品判定：先精确 id，再命名空间。
      *
      * @param id 物品注册名
      */
@@ -83,6 +83,10 @@ public final class Blacklist {
         if (!items.isEmpty() && items.contains(id.toString())) {
             throw new EvaluationStorageBridge.UnsupportedContentException(
                     "message.createcmpor.evaluation.item_blacklisted");
+        }
+        if (Config.SUSPICIOUS_MODS.get().contains(id.getNamespace())) {
+            throw new EvaluationStorageBridge.UnsupportedContentException(
+                    "message.createcmpor.evaluation.item_mod_blacklisted");
         }
     }
 }

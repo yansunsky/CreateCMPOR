@@ -29,11 +29,14 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.ChunkPos;
@@ -57,6 +60,10 @@ public final class EvalWorldCommands {
     public static void onRegisterCommands(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("ccmpor")
                 .requires(source -> source.hasPermission(2))
+                .then(Commands.literal("ban")
+                        .executes(context -> banHeldItem(context.getSource(), false)))
+                .then(Commands.literal("banmod")
+                        .executes(context -> banHeldItem(context.getSource(), true)))
                 .then(Commands.literal("room")
                         .then(Commands.literal("code")
                                 .executes(context -> showRoomCode(context.getSource())))
@@ -117,6 +124,59 @@ public final class EvalWorldCommands {
                                         .executes(context -> PurificationCommandFacade.cleanRoom(
                                                 context.getSource(),
                                                 StringArgumentType.getString(context, "room"), true))))));
+    }
+
+    private static int banHeldItem(CommandSourceStack source, boolean wholeMod) throws CommandSyntaxException {
+        ItemStack held = source.getPlayerOrException().getMainHandItem();
+        if (held.isEmpty()) {
+            source.sendFailure(Component.translatable("commands.createcmpor.blacklist.empty_hand"));
+            return 0;
+        }
+        var itemId = BuiltInRegistries.ITEM.getKey(held.getItem());
+        String entry = wholeMod ? itemId.getNamespace() : itemId.toString();
+        String blockId = !wholeMod && held.getItem() instanceof BlockItem blockItem
+                ? BuiltInRegistries.BLOCK.getKey(blockItem.getBlock()).toString() : null;
+        var list = wholeMod ? Config.SUSPICIOUS_MODS : Config.SUSPICIOUS_ITEMS;
+        List<? extends String> previous = list.get();
+        List<? extends String> previousBlocks = Config.SUSPICIOUS_BLOCKS.get();
+        boolean addEntry = !previous.contains(entry);
+        boolean addBlock = blockId != null && !previousBlocks.contains(blockId);
+        String description = blockId != null && !entry.equals(blockId) ? entry + " / " + blockId : entry;
+        if (!addEntry && !addBlock) {
+            source.sendSuccess(() -> Component.translatable("commands.createcmpor.blacklist.already_present", description), false);
+            return 0;
+        }
+        try {
+            if (addEntry) {
+                list.set(appendBlacklistEntry(previous, entry));
+            }
+            if (addBlock) {
+                Config.SUSPICIOUS_BLOCKS.set(appendBlacklistEntry(previousBlocks, blockId));
+            }
+            Config.SPEC.save();
+        } catch (RuntimeException exception) {
+            try {
+                if (addEntry) {
+                    list.set(previous);
+                }
+                if (addBlock) {
+                    Config.SUSPICIOUS_BLOCKS.set(previousBlocks);
+                }
+            } catch (RuntimeException rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            CreateCMPOR.LOGGER.error("Could not save evaluation blacklist entry {}", description, exception);
+            source.sendFailure(Component.translatable("commands.createcmpor.blacklist.save_failed"));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.translatable("commands.createcmpor.blacklist.added", description), true);
+        return 1;
+    }
+
+    private static List<String> appendBlacklistEntry(List<? extends String> entries, String entry) {
+        List<String> updated = new ArrayList<>(entries);
+        updated.add(entry);
+        return updated;
     }
 
     /**

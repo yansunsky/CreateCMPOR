@@ -4,7 +4,8 @@
   "package": "com.yansunsky.createcmpor.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "BoundCompactMachineBlockMixin"
+    "BoundCompactMachineBlockMixin",
+    "PersonalShrinkingDeviceMixin"
   ],
   "client": [],
   "injectors": {

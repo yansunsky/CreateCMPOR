@@ -9,6 +9,7 @@ import com.yansunsky.createcmpor.init.ModBlockEntities;
 import com.yansunsky.createcmpor.preview.PreviewSnapshot;
 import com.yansunsky.createcmpor.stress.FactoryStressAccess;
 import com.yansunsky.createcmpor.stress.StressProfile;
+import com.yansunsky.createcmpor.util.FactoryTooltipRates;
 import com.simibubi.create.api.equipment.goggles.IHaveGoggleInformation;
 import com.simibubi.create.content.kinetics.base.GeneratingKineticBlockEntity;
 import com.simibubi.create.content.kinetics.base.IRotate;
@@ -2013,9 +2014,9 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
             // 手动 5 空格缩进（复制 catnip LangBuilder.forGoggles 的字符串缩进：getIndents(font, 4+1)，默认字体＝5 空格）
             MutableComponent burnLine = Component.literal("     ").append(
                     Component.translatable("createcmpor.tooltip.factory.burn_rate",
-                            Component.literal(String.format(java.util.Locale.ROOT, "%.2f/s", normalBurnDemandPerSecond))
+                            Component.literal(FactoryTooltipRates.format(normalBurnDemandPerSecond) + "/s")
                                     .withStyle(ChatFormatting.GOLD),
-                            Component.literal(String.format(java.util.Locale.ROOT, "%.2f/s", superBurnDemandPerSecond))
+                            Component.literal(FactoryTooltipRates.format(superBurnDemandPerSecond) + "/s")
                                     .withStyle(ChatFormatting.AQUA)));
             tooltip.add(burnLine);
         }
@@ -2150,12 +2151,12 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
             // 输入容量虽然是 rate×400，换算结果碰巧一致，但不直观且能量无容量可换算）。
             inputItems.forEach((signature, container) -> net.createmod.catnip.lang.Lang.builder("createcmpor")
                     .translate("tooltip.factory.io_in_item", itemDisplayName(container.id, container),
-                            ratePerSecond(inputItemTickRates.get(signature)))
+                            formatRatePerSecond(inputItemTickRates.get(signature)))
                     .style(ChatFormatting.AQUA)
                     .forGoggles(tooltip, 1));
             inputFluids.forEach((id, container) -> net.createmod.catnip.lang.Lang.builder("createcmpor")
                     .translate("tooltip.factory.io_in_fluid", fluidDisplayName(id),
-                            ratePerSecond(inputFluidTickRates.get(id)))
+                            formatRatePerSecond(inputFluidTickRates.get(id)))
                     .style(ChatFormatting.AQUA)
                     .forGoggles(tooltip, 1));
             outputItems.forEach((signature, container) -> {
@@ -2164,64 +2165,52 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
                 }
                 net.createmod.catnip.lang.Lang.builder("createcmpor")
                         .translate("tooltip.factory.io_out_item", itemDisplayName(container.id, container),
-                                ratePerSecond(outputItemTickRates.get(signature)))
+                                formatRatePerSecond(outputItemTickRates.get(signature)))
                         .style(ChatFormatting.AQUA)
                         .forGoggles(tooltip, 1);
             });
             outputFluids.forEach((id, container) -> net.createmod.catnip.lang.Lang.builder("createcmpor")
                     .translate("tooltip.factory.io_out_fluid", fluidDisplayName(id),
-                            ratePerSecond(outputFluidTickRates.get(id)))
+                            formatRatePerSecond(outputFluidTickRates.get(id)))
                     .style(ChatFormatting.AQUA)
                     .forGoggles(tooltip, 1));
-            if (inputEnergyCapacity > 0) {
-                net.createmod.catnip.lang.Lang.builder("createcmpor")
-                        .translate("tooltip.factory.io_in_energy", inputEnergyTickRate * 20.0)
-                        .style(ChatFormatting.AQUA)
-                        .forGoggles(tooltip, 1);
-            }
-            if (outputEnergyCapacity > 0) {
-                net.createmod.catnip.lang.Lang.builder("createcmpor")
-                        .translate("tooltip.factory.io_out_energy", outputEnergyTickRate * 20.0)
-                        .style(ChatFormatting.AQUA)
-                        .forGoggles(tooltip, 1);
-            }
+            appendEnergyLine(tooltip, "tooltip.factory.io_in_energy", inputEnergyTickRate * 20.0);
+            appendEnergyLine(tooltip, "tooltip.factory.io_out_energy", outputEnergyTickRate * 20.0);
         } else {
             inputItemPatterns.forEach((signature, pattern) -> net.createmod.catnip.lang.Lang.builder("createcmpor")
                     .translate("tooltip.factory.io_in_item",
-                            itemDisplayName(null, inputItems.get(signature)), average(pattern))
+                            itemDisplayName(null, inputItems.get(signature)), FactoryTooltipRates.format(FactoryTooltipRates.average(pattern)))
                     .style(ChatFormatting.AQUA)
                     .forGoggles(tooltip, 1));
             inputFluidPatterns.forEach((id, pattern) -> net.createmod.catnip.lang.Lang.builder("createcmpor")
-                    .translate("tooltip.factory.io_in_fluid", fluidDisplayName(id), average(pattern))
+                    .translate("tooltip.factory.io_in_fluid", fluidDisplayName(id), FactoryTooltipRates.format(FactoryTooltipRates.average(pattern)))
                     .style(ChatFormatting.AQUA)
                     .forGoggles(tooltip, 1));
             outputItemPatterns.forEach((signature, pattern) -> net.createmod.catnip.lang.Lang.builder("createcmpor")
                     .translate("tooltip.factory.io_out_item",
-                            itemDisplayName(null, outputItems.get(signature)), average(pattern))
+                            itemDisplayName(null, outputItems.get(signature)), FactoryTooltipRates.format(FactoryTooltipRates.average(pattern)))
                     .style(ChatFormatting.AQUA)
                     .forGoggles(tooltip, 1));
             outputFluidPatterns.forEach((id, pattern) -> net.createmod.catnip.lang.Lang.builder("createcmpor")
-                    .translate("tooltip.factory.io_out_fluid", fluidDisplayName(id), average(pattern))
+                    .translate("tooltip.factory.io_out_fluid", fluidDisplayName(id), FactoryTooltipRates.format(FactoryTooltipRates.average(pattern)))
                     .style(ChatFormatting.AQUA)
                     .forGoggles(tooltip, 1));
-            if (inputEnergyPattern.length > 0) {
-                net.createmod.catnip.lang.Lang.builder("createcmpor")
-                        .translate("tooltip.factory.io_in_energy", average(inputEnergyPattern))
-                        .style(ChatFormatting.AQUA)
-                        .forGoggles(tooltip, 1);
-            }
-            if (outputEnergyPattern.length > 0) {
-                net.createmod.catnip.lang.Lang.builder("createcmpor")
-                        .translate("tooltip.factory.io_out_energy", average(outputEnergyPattern))
-                        .style(ChatFormatting.AQUA)
-                        .forGoggles(tooltip, 1);
-            }
+            appendEnergyLine(tooltip, "tooltip.factory.io_in_energy", FactoryTooltipRates.average(inputEnergyPattern));
+            appendEnergyLine(tooltip, "tooltip.factory.io_out_energy", FactoryTooltipRates.average(outputEnergyPattern));
         }
     }
 
-    /** 速率显示换算：每 tick 值 → 每秒（tickRate × 20）。 */
-    private static double ratePerSecond(Double tickRate) {
-        return tickRate == null ? 0.0 : tickRate * 20.0;
+    private static void appendEnergyLine(List<Component> tooltip, String key, double perSecond) {
+        if (perSecond > 0) {
+            net.createmod.catnip.lang.Lang.builder("createcmpor")
+                    .translate(key, FactoryTooltipRates.format(perSecond))
+                    .style(ChatFormatting.AQUA)
+                    .forGoggles(tooltip, 1);
+        }
+    }
+
+    private static String formatRatePerSecond(Double tickRate) {
+        return FactoryTooltipRates.format(tickRate == null ? 0.0 : tickRate * 20.0);
     }
 
     /** 物品显示名：本地化名称（找不到时回退为 id）。 */
@@ -2254,16 +2243,6 @@ public class FactoryBlockEntity extends GeneratingKineticBlockEntity
         return fluid.getFluidType().getDescription();
     }
 
-    private static double average(int[] pattern) {
-        if (pattern.length == 0) {
-            return 0;
-        }
-        long total = 0;
-        for (int value : pattern) {
-            total += value;
-        }
-        return total / (double) pattern.length;
-    }
 
     // ===== NBT =====
 

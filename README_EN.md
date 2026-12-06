@@ -4,9 +4,17 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.27**
+> Current version: **0.5.28**
 
-## Recent changes (0.5.27)
+## Recent changes (0.5.28)
+
+- Factory item and goggle tooltips now show RATE and REPLAY rates with up to three decimals and no trailing zeros, listing FE input and output separately by direction.
+- Purified evaluation clears Blaze Burner heat from the copy, and block accounting cancels equivalent state changes of the same block.
+- Factory previews draw connected steam engine pistons, linkages and shaft connectors, and the Blaze Burner shows its core with both regular and superheated flames.
+- Added `/ccmpor ban` and `/ccmpor banmod` at permission level 2, writing the held item or its mod into the evaluation blacklist; entries persist across restarts.
+- The Compact Machines compatibility layer remembers where each player left a room with the Personal Shrinking Device, preferring that spot on re-entry and falling back to the original fixed point.
+
+## 0.5.27
 
 - Fixed factory block and item previews to display the Blaze Burner core, regular flame, and superheated flame.
 
