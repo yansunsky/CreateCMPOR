@@ -14,10 +14,30 @@
       "when": {
         "encased": "false",
         "glass": "false",
+        "brass": "false"
+      },
+      "apply": {
+        "model": "createcmpor:block/factory_display_shell"
+      }
+    },
+    {
+      "when": {
+        "encased": "false",
+        "glass": "false",
         "brass": "true"
       },
       "apply": {
         "model": "createcmpor:block/factory_display_brass"
+      }
+    },
+    {
+      "when": {
+        "encased": "false",
+        "glass": "false",
+        "brass": "true"
+      },
+      "apply": {
+        "model": "createcmpor:block/factory_display_shell"
       }
     },
     {

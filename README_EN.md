@@ -4,9 +4,14 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.28**
+> Current version: **0.5.29**
 
-## Recent changes (0.5.28)
+## Recent changes (0.5.29)
+
+- The factory block's glass display shell now uses its own translucent render layer, drawn separately from the opaque brass and casing panels, so the glass no longer turns into a solid grey block when PBR resource packs are enabled.
+- The factory item icon bakes its own full model with the glass shell included, keeping the glass visible in the inventory and in hand.
+
+## 0.5.28
 
 - Factory item and goggle tooltips now show RATE and REPLAY rates with up to three decimals and no trailing zeros, listing FE input and output separately by direction.
 - Purified evaluation clears Blaze Burner heat from the copy, and block accounting cancels equivalent state changes of the same block.
