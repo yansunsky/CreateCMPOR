@@ -21,6 +21,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
@@ -66,6 +67,8 @@ public final class FactoryPreviewBaker {
     private static final long SLICE_NS = 2_500_000L;
     /** 大快照的顶点缓冲总四边形上限。 / Bounds retained geometry across layers. */
     private static final int MAX_EXACT_QUADS = 1_000_000;
+    /** 单次烘焙收集的方块实体渲染器顶点总预算（所有格子、所有 RenderType 共享）。 */
+    private static final int MAX_BER_VERTICES = 262_144;
 
     /** 单个快照拥有自己的缓冲，每帧推进，不跨帧持有全局渲染缓存。
      *  A resumable bake owns its buffers and never holds the model renderer cache between frames. */
@@ -77,6 +80,8 @@ public final class FactoryPreviewBaker {
         private PreviewDetail.Sampling sampling;
         private VirtualRenderWorld world;
         private final BlockRenderDispatcher dispatcher = Minecraft.getInstance().getBlockRenderer();
+        private final BlockEntityRenderDispatcher blockEntityDispatcher =
+                Minecraft.getInstance().getBlockEntityRenderDispatcher();
         private final BakedModel missingModel = Minecraft.getInstance().getModelManager().getMissingModel();
         private final RandomSource random = RandomSource.create();
         private final PoseStack pose = new PoseStack();
@@ -84,6 +89,7 @@ public final class FactoryPreviewBaker {
         private final List<RenderType> renderTypes = RenderType.chunkBufferLayers();
         private final LayerBuilder[] builders = new LayerBuilder[renderTypes.size()];
         private final Map<RenderType, SuperByteBuffer> layers = new LinkedHashMap<>();
+        private final List<PreviewBerLayer> berLayers = new ArrayList<>();
         private final List<PreviewSteamEngine> steamEngines = new ArrayList<>();
         private final List<PreviewBlazeBurner> blazeBurners = new ArrayList<>();
         private int cursor;
@@ -93,6 +99,7 @@ public final class FactoryPreviewBaker {
         private int proxies;
         private int slices;
         private int quads;
+        private int berVertices;
         private boolean finished;
         private PreviewBaked result;
 
@@ -227,6 +234,7 @@ public final class FactoryPreviewBaker {
             long seed = state.getSeed(pos);
             random.setSeed(seed);
             var supportedLayers = model.getRenderTypes(state, random, modelData);
+            int quadsBefore = quads;
             pose.pushPose();
             try {
                 pose.translate(pos.getX(), pos.getY(), pos.getZ());
@@ -245,6 +253,36 @@ public final class FactoryPreviewBaker {
             } finally {
                 pose.popPose();
             }
+            // 没有任何静态四边形 → 该格外观完全由 BER 绘制（箱子、告示牌、床等），在烘焙期收集一次输出。
+            // 已有静态几何的格子不调 BER，避免把 Create 等机型的静态模型与实体渲染器叠加。
+            if (quads == quadsBefore) captureBlockEntity(state);
+        }
+
+        /** 把当前格代理方块实体的渲染器输出收集成顶点层；失败只丢弃这一格，不影响静态层或其它格。 */
+        private void captureBlockEntity(BlockState state) {
+            if (!state.hasBlockEntity()) return;
+            // 蒸汽引擎与烈焰人已有专门的动态预览路径，不能再烘一份静态副本。
+            if (state.getBlock() instanceof SteamEngineBlock || state.getBlock() instanceof BlazeBurnerBlock) return;
+            int remaining = MAX_BER_VERTICES - berVertices;
+            if (remaining <= 0) return;
+            BlockPos capturePos = pos.immutable();
+            BlockEntity proxy = world.getBlockEntity(capturePos);
+            if (proxy == null) return;
+            PoseStack capturePose = new PoseStack();
+            capturePose.translate(capturePos.getX(), capturePos.getY(), capturePos.getZ());
+            PreviewBerCapture capture = new PreviewBerCapture(remaining);
+            try {
+                blockEntityDispatcher.renderItem(proxy, capturePose, capture, 0, OverlayTexture.NO_OVERLAY);
+                List<PreviewBerLayer> captured = capture.finish();
+                if (!captured.isEmpty()) {
+                    berLayers.addAll(captured);
+                    berVertices += capture.vertexCount();
+                }
+            } catch (Throwable error) {
+                com.yansunsky.createcmpor.util.VirtualMachineErrors.rethrowIfPresent(error);
+                CreateCMPOR.LOGGER.debug("[预览] 方块实体渲染器烘焙失败：{} @({},{},{})", state,
+                        capturePos.getX(), capturePos.getY(), capturePos.getZ(), error);
+            }
         }
 
         private void finish() {
@@ -252,15 +290,16 @@ public final class FactoryPreviewBaker {
             PreviewEntityScene entityScene = snapshot.entities().isEmpty() ? PreviewEntityScene.EMPTY
                     : PreviewEntityScene.build(world, snapshot.entities(), speedScale(snapshot));
             if (detail == PreviewDetail.FULL || skipped > 0 || layers.isEmpty()) {
-                CreateCMPOR.LOGGER.info("[预览] 烘焙完成：{}网格 {}x{}x{}，图层 {} 个，代理 BE {} 个，跳过 {} 格"
-                                + "（非空气 {} 格，{} 个四边形，{} 批）",
+                CreateCMPOR.LOGGER.info("[预览] 烘焙完成：{}网格 {}x{}x{}，静态图层 {} 个，方块实体图层 {} 个（{} 顶点），"
+                                + "代理 BE {} 个，跳过 {} 格（非空气 {} 格，{} 个四边形，{} 批）",
                         detail.name() + " ", snapshot.width(), snapshot.height(), snapshot.depth(),
-                        layers.size(), proxies, skipped, snapshot.nonAirCount(), quads, slices);
+                        layers.size(), berLayers.size(), berVertices, proxies, skipped, snapshot.nonAirCount(), quads,
+                        slices);
             }
-            if (!layers.isEmpty() || !dynamicCells.isEmpty() || !steamEngines.isEmpty()
+            if (!layers.isEmpty() || !berLayers.isEmpty() || !dynamicCells.isEmpty() || !steamEngines.isEmpty()
                     || !blazeBurners.isEmpty() || !entityScene.isEmpty()) {
-                result = new PreviewBaked(snapshot, PreviewBaked.contentHash(snapshot), layers, dynamicCells,
-                        steamEngines, blazeBurners, entityScene);
+                result = new PreviewBaked(snapshot, PreviewBaked.contentHash(snapshot), layers, berLayers,
+                        dynamicCells, steamEngines, blazeBurners, entityScene);
             }
         }
 

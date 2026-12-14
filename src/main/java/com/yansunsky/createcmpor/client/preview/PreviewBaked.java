@@ -30,6 +30,9 @@ import java.util.Map;
  *     <li>{@code entityScene}（v4）：已重建的实体（生物/掉落物/展示框…），烘焙期一次性造好、
  *         渲染期逐只交给 {@code EntityRenderDispatcher}。空场景用 {@link PreviewEntityScene#EMPTY}
  *         （v2/v3 旧档、房间内没有实体、或实体全部重建失败），<b>永不为 null</b>。</li>
+ *     <li>{@code berLayers}：烘焙期收集的方块实体渲染器（BER）顶点层，按 RenderType 分。
+ *         原版箱子等方块没有静态模型，外观完全由 BER 绘制；烘焙期调用一次 BER 并保存输出，
+ *         渲染期只回放顶点、不再调用 BER。</li>
  * </ul>
  *
  * <p><b>刻意不含 light 字段</b>：光照不再烘进顶点，而是在渲染期由
@@ -37,8 +40,9 @@ import java.util.Map;
  * 因此光照变化不再触发整块重烘。
  */
 public record PreviewBaked(PreviewSnapshot snapshot, long contentHash, Map<RenderType, SuperByteBuffer> layers,
-                           List<PreviewDynamicCell> dynamicCells, List<PreviewSteamEngine> steamEngines,
-                           List<PreviewBlazeBurner> blazeBurners, PreviewEntityScene entityScene) {
+                           List<PreviewBerLayer> berLayers, List<PreviewDynamicCell> dynamicCells,
+                           List<PreviewSteamEngine> steamEngines, List<PreviewBlazeBurner> blazeBurners,
+                           PreviewEntityScene entityScene) {
 
     /** FNV-1a 64 位哈希（自己实现，避免依赖任何可能随版本变化的哈希工具）。 */
     private static final long FNV_OFFSET_BASIS = 0xcbf29ce484222325L;
@@ -46,6 +50,7 @@ public record PreviewBaked(PreviewSnapshot snapshot, long contentHash, Map<Rende
 
     public PreviewBaked {
         layers = Collections.unmodifiableMap(new LinkedHashMap<>(layers));
+        berLayers = List.copyOf(berLayers);
         dynamicCells = List.copyOf(dynamicCells);
         steamEngines = List.copyOf(steamEngines);
         blazeBurners = List.copyOf(blazeBurners);
@@ -55,6 +60,11 @@ public record PreviewBaked(PreviewSnapshot snapshot, long contentHash, Map<Rende
     /** 是否有可动的格（无则渲染侧整段跳过，零额外开销）。 */
     public boolean hasDynamicCells() {
         return !dynamicCells.isEmpty();
+    }
+
+    /** 是否有烘焙期收集的方块实体渲染器图层要回放。 */
+    public boolean hasBerLayers() {
+        return !berLayers.isEmpty();
     }
 
     /** 是否有实体要画。 */

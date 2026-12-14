@@ -95,12 +95,22 @@ public final class PreviewRender {
         try {
             ms.translate(offsetX, offsetY, offsetZ);
             ms.scale(scale, scale, scale);
+            boolean berDrawn = !baked.hasBerLayers();
             // 静态层与动态 pass 各自独立 try：动态那一小步失败绝不能连累已经烤好的静态内容。
             try {
                 for (Map.Entry<RenderType, SuperByteBuffer> entry : baked.layers().entrySet()) {
+                    RenderType layer = entry.getKey();
+                    // 玻璃等半透明静态层会把后面的内容按深度混合；内部的箱子必须先画。
+                    if (!berDrawn && (layer == RenderType.translucent() || layer == RenderType.tripwire())) {
+                        renderBerLayers(ms, buffers, packedLight, baked);
+                        berDrawn = true;
+                    }
                     // light() 是"与顶点自带光照取 max"（ShadeSeparatingSuperByteBuffer.renderInto），
                     // 但两侧都是 sky=15 与 max(block(light), emission) 的组合，故结果与旧的"烘进光照"逐位相同——见类注释。
-                    entry.getValue().light(packedLight).renderInto(ms, buffers.getBuffer(entry.getKey()));
+                    entry.getValue().light(packedLight).renderInto(ms, buffers.getBuffer(layer));
+                }
+                if (!berDrawn) {
+                    renderBerLayers(ms, buffers, packedLight, baked);
                 }
             } catch (Throwable error) {
                 // 绝不冒泡：宁可这一帧缺一小块，也不能崩客户端
@@ -133,6 +143,29 @@ public final class PreviewRender {
             CreateCMPOR.LOGGER.debug("[预览] 渲染失败，本帧跳过该微缩内容", error);
         } finally {
             ms.popPose();
+        }
+    }
+
+    /**
+     * 回放烘焙期收集的方块实体渲染器图层。
+     *
+     * <p>每个图层回放后立即 {@code endBatch(type)}：{@code RenderBuffers} 的固定缓冲区按固定顺序统一 flush，
+     * 其中 {@code chestSheet(entityCutout)} 排在 {@code translucent} 之后；只调换 {@code getBuffer} 顺序不够，
+     * 必须先把该类型真正画掉，内部箱子才不会隔着微缩场景里的半透明层或外层玻璃壳。
+     * 逐层 try：一个 RenderType 失败不影响其它层与静态内容。
+     */
+    private static void renderBerLayers(PoseStack ms, MultiBufferSource buffers, int packedLight,
+                                        PreviewBaked baked) {
+        for (PreviewBerLayer layer : baked.berLayers()) {
+            RenderType type = layer.renderType();
+            try {
+                layer.vertices().render(ms.last(), buffers.getBuffer(type), packedLight);
+                if (buffers instanceof MultiBufferSource.BufferSource source) {
+                    source.endBatch(type);
+                }
+            } catch (Throwable error) {
+                CreateCMPOR.LOGGER.debug("[预览] 方块实体层渲染失败，跳过该层：{}", type, error);
+            }
         }
     }
 

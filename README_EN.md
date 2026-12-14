@@ -4,9 +4,13 @@
 
 > Create × CompactMachines: Parallel Room Evaluation System
 > Minecraft 1.21.1 · NeoForge 21.1.x · Create 6.0.10-281 · CompactMachines 7.0.81
-> Current version: **0.5.29**
+> Current version: **0.5.30**
 
-## Recent changes (0.5.29)
+## Recent changes (0.5.30)
+
+- Factory previews now bake content drawn only by block entity renderers, such as vanilla chests, so it appears in the factory block preview, item icon, and in-hand preview. Chests are stored as closed static geometry and real chests in the world are unchanged.
+
+## 0.5.29
 
 - The factory block's glass display shell now uses its own translucent render layer, drawn separately from the opaque brass and casing panels, so the glass no longer turns into a solid grey block when PBR resource packs are enabled.
 - The factory item icon bakes its own full model with the glass shell included, keeping the glass visible in the inventory and in hand.

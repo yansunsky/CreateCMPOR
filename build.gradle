@@ -251,6 +251,16 @@ tasks.register('verifyFatalErrorWiring', JavaExec) {
     }
 }
 
+tasks.register('verifyPreviewBerBuffers', JavaExec) {
+    group = 'verification'
+    description = 'Checks offscreen BER vertex capture/replay, defaults, pose/light merging and shared budget.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.yansunsky.createcmpor.client.preview.PreviewBerVertexBufferTest'
+    workingDir = layout.buildDirectory.get().asFile
+    jvmArgs '-ea'
+}
+
 tasks.named('test', Test) {
     failOnNoDiscoveredTests = false
 }
@@ -260,7 +270,8 @@ tasks.named('check') {
             tasks.named('verifyCleanupProgress'), tasks.named('verifyRoomProjection'),
             tasks.named('verifyBoundaryAudit'), tasks.named('verifyVirtualMachineErrors'),
             tasks.named('verifyFatalErrorWiring'), tasks.named('verifyFatalCallback'),
-            tasks.named('verifyCleanupRecovery'), tasks.named('verifyCleanupFutures')
+            tasks.named('verifyCleanupRecovery'), tasks.named('verifyCleanupFutures'),
+            tasks.named('verifyPreviewBerBuffers')
 }
 
 // 处理 templates 中的 neoforge.mods.toml 占位符
